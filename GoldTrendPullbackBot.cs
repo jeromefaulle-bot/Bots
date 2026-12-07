@@ -9,6 +9,11 @@
 //   - SL = 1.5 x ATR, partial close 50% at TP1 (1R) + breakeven, rest at TP2
 //   - Risk-based position sizing, daily loss kill switch, loss-streak halt
 //
+//  Fixes applied:
+//   - Positions.Find with 4 args removed (CS1501): close pos directly
+//   - History.Reversed replaced by reverse index loop (CS1061)
+//   - ModifyPosition now uses ProtectionType parameter (CS0618)
+//
 //  Install: cTrader Desktop -> Automate -> New cBot -> replace all code
 //           with this file -> Build -> add to XAUUSD (15m) chart on demo.
 // ============================================================================
@@ -284,7 +289,8 @@ namespace cAlgo.Robots
                 double buffer = BreakevenBufferPips * Symbol.PipSize;
                 double breakeven = isBuy ? pos.EntryPrice + buffer : pos.EntryPrice - buffer;
 
-                var modify = ModifyPosition(pos, breakeven, pos.TakeProfit);
+                // FIX CS0618: use the ModifyPosition overload with ProtectionType
+                var modify = ModifyPosition(pos, breakeven, pos.TakeProfit, ProtectionType.Absolute);
                 if (!modify.IsSuccessful)
                 {
                     Print("Breakeven modify failed: {0}", modify.Error);
@@ -296,13 +302,10 @@ namespace cAlgo.Robots
 
                 if (closeVolume >= Symbol.VolumeInUnitsMin && closeVolume < pos.VolumeInUnits)
                 {
-                    var refreshed = Positions.Find(TradeLabel, SymbolName, pos.TradeType, pos.Label);
-                    if (refreshed != null)
-                    {
-                        var partial = ClosePosition(refreshed, closeVolume);
-                        if (!partial.IsSuccessful)
-                            Print("Partial close failed: {0}", partial.Error);
-                    }
+                    // FIX CS1501: close 'pos' directly instead of Positions.Find with 4 args
+                    var partial = ClosePosition(pos, closeVolume);
+                    if (!partial.IsSuccessful)
+                        Print("Partial close failed: {0}", partial.Error);
                 }
 
                 _tp1Done[pos.Id] = true;
@@ -355,8 +358,10 @@ namespace cAlgo.Robots
         private int ConsecutiveLosses()
         {
             int count = 0;
-            foreach (var h in History.Reversed)
+            // FIX CS1061: History.Reversed does not exist; iterate by index in reverse
+            for (int i = History.Count - 1; i >= 0; i--)
             {
+                var h = History[i];
                 if (h.Label != TradeLabel || h.SymbolName != SymbolName) continue;
                 if (h.NetProfit < 0) count++;
                 else break;
