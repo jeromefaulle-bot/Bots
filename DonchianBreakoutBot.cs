@@ -141,12 +141,12 @@ namespace cAlgo.Robots
             if (ConsecutiveLosses() >= MaxConsecutiveLosses) return;
             if (Positions.FindAll(TradeLabel, SymbolName).Length > 0) return;
 
+            double atrVal = _atr.Result.Last(1);
+            if (atrVal <= 0) return;
+
             double spreadPips = (Symbol.Ask - Symbol.Bid) / Symbol.PipSize;
             double spreadAtrPct = 100.0 * spreadPips / (atrVal / Symbol.PipSize);
             if (spreadPips > MaxSpreadPips || spreadAtrPct > MaxSpreadAtrPercent) return;
-
-            double atrVal = _atr.Result.Last(1);
-            if (atrVal <= 0) return;
 
             int start = Bars.Count - 1 - EntryLookback;
             if (start < 1) return;
