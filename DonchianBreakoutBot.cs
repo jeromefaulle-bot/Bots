@@ -1,23 +1,19 @@
 // ============================================================================
 //  DonchianBreakoutBot (XAUUSD / BTCUSD) - cTrader Automate
 //
-//  Replaces the pullback strategy (too few trades). Classic volatility
-//  breakout ("Turtle"-style), tuned for modern costs:
-//
-//   - ENTRY: close breaks the highest high / lowest low of N bars
-//     (default 20). Optional EMA trend filter to skip counter-trend breaks.
+//   - ENTRY: close breaks the highest high / lowest low of the N bars BEFORE
+//     the signal bar (default 20). Optional EMA trend filter.
 //   - EXIT:  ATR chandelier trailing stop, plus optional opposite-side
 //     M-bar (default 10) channel exit. Partial close of P% at 1R.
-//   - SIZING: fixed fractional risk (default 0.7%/trade), ATR-based stop.
-//   - GUARDS: spread cap, daily loss kill switch, consecutive-loss halt,
-//     optional session filter (off by default so gold/crypto trade more).
+//   - ORDERBLOCKMAX: optionally manages the positions opened by the
+//     OrderBlockMax cBot (label param, default OBMAX01) on the same symbol:
+//     applies its own chandelier trailing stop-loss (server-side SL, never
+//     widened, TP untouched) and can close them on the opposite M-bar channel.
+//   - SPREAD: pip cap is OFF by default. On Pepperstone cTrader, XAUUSD
+//     PipSize = 0.01 so a ~0.12-0.25 spread already prints 12-25 "pips", and
+//     BTCUSD prints 1000-4000 "pips"; the ATR-% cap handles all symbols.
 //
-//  Expect many more trades than the pullback bot: typically several per week
-//  per symbol on 15m, dozens per month. Win rate will be LOW (~30-40%);
-//  the money is made by the trailing stop on big trends. Do not judge it
-//  on win rate, judge on expectancy and equity curve over 2+ years.
-//
-//  Works on any chart timeframe; recommended backtest: 15m or 1h, tick data.
+//  Recommended backtest: 15m or 1h, tick data.
 // ============================================================================
 
 using System;
@@ -67,7 +63,7 @@ namespace cAlgo.Robots
         [Parameter("Max Consecutive Losses", DefaultValue = 4, MinValue = 1, Group = "Risk")]
         public int MaxConsecutiveLosses { get; set; }
 
-        [Parameter("Max Spread (Pips)", DefaultValue = 250.0, MinValue = 1.0, Group = "Risk")]
+        [Parameter("Max Spread (Pips), 0 = off", DefaultValue = 0.0, MinValue = 0.0, Group = "Risk")]
         public double MaxSpreadPips { get; set; }
 
         [Parameter("Max Spread (% of ATR)", DefaultValue = 25.0, MinValue = 1.0, Group = "Risk")]
@@ -87,6 +83,21 @@ namespace cAlgo.Robots
 
         [Parameter("Session End Hour (UTC)", DefaultValue = 24, MinValue = 1, MaxValue = 24, Group = "Session")]
         public int SessionEndHour { get; set; }
+
+        [Parameter("Gerer les positions OrderBlockMax", DefaultValue = true, Group = "OrderBlockMax")]
+        public bool EnableObMaxManagement { get; set; }
+
+        [Parameter("Label OrderBlockMax", DefaultValue = "OBMAX01", Group = "OrderBlockMax")]
+        public string ObMaxLabel { get; set; }
+
+        [Parameter("Chandelier ATR x (OrderBlockMax)", DefaultValue = 3.0, MinValue = 0.5, Group = "OrderBlockMax")]
+        public double ObMaxChandelierAtrMult { get; set; }
+
+        [Parameter("Pas mini amelioration SL (pips)", DefaultValue = 5.0, MinValue = 0.0, Group = "OrderBlockMax")]
+        public double ObMaxTrailStepPips { get; set; }
+
+        [Parameter("Sortie canal oppose (OrderBlockMax)", DefaultValue = false, Group = "OrderBlockMax")]
+        public bool ObMaxUseChannelExit { get; set; }
 
         // ------------------------- State -------------------------
 
@@ -109,21 +120,27 @@ namespace cAlgo.Robots
             _currentDate = Server.Time.Date;
             _dayStartBalance = Account.Balance;
 
-            Print("Calibration: PipSize={0}, PipValue={1}, spread={2:F1} pips, minVol={3}, ATR(15m)={4:F1} pips",
+            Print("Calibration: PipSize={0}, PipValue={1}, spread={2:F1} pips, minVol={3}, ATR={4:F1} pips",
                 Symbol.PipSize, Symbol.PipValue, (Symbol.Ask - Symbol.Bid) / Symbol.PipSize,
                 Symbol.VolumeInUnitsMin, _atr.Result.Last(1) / Symbol.PipSize);
 
             double sp = (Symbol.Ask - Symbol.Bid) / Symbol.PipSize;
             double spAtrPct = 100.0 * sp / (_atr.Result.Last(1) / Symbol.PipSize);
-            if (sp > MaxSpreadPips || spAtrPct > MaxSpreadAtrPercent)
-                Print("WARNING: current spread {0:F1} pips ({1:F1}% of ATR) exceeds caps ({2:F0} pips / {3:F0}% ATR). No trades until spread or caps allow it.",
-                    sp, spAtrPct, MaxSpreadPips, MaxSpreadAtrPercent);
+            bool pipCapOn = MaxSpreadPips > 0;
+            if ((pipCapOn && sp > MaxSpreadPips) || spAtrPct > MaxSpreadAtrPercent)
+                Print("WARNING: current spread {0:F1} pips ({1:F1}% of ATR) exceeds caps ({2} / {3:F0}% ATR). No trades until spread or caps allow it.",
+                    sp, spAtrPct, pipCapOn ? MaxSpreadPips.ToString("F0") + " pips" : "OFF", MaxSpreadAtrPercent);
+
+            if (EnableObMaxManagement)
+                Print("OrderBlockMax management ON: label '{0}', chandelier x{1}, step {2} pips, channel exit {3}",
+                    ObMaxLabel, ObMaxChandelierAtrMult, ObMaxTrailStepPips, ObMaxUseChannelExit ? "ON" : "OFF");
         }
 
         protected override void OnTick()
         {
             ResetDailyCounters();
             ManageOpenPositions();
+            ManageObMaxPositions();
         }
 
         protected override void OnBar()
@@ -133,9 +150,10 @@ namespace cAlgo.Robots
 
             if (!InSession(Server.Time)) return;
 
-            // channel exit on closed bar (works even without tick moves)
-            if (UseChannelExit && CheckChannelExit())
-                return;
+            // channel exits on closed bar (work even without tick moves)
+            bool ownChannelClosed = UseChannelExit && CheckChannelExit();
+            CheckObMaxChannelExit();
+            if (ownChannelClosed) return;
 
             if (DailyLossExceeded() && Positions.FindAll(TradeLabel, SymbolName).Length == 0) return;
             if (ConsecutiveLosses() >= MaxConsecutiveLosses) return;
@@ -146,14 +164,17 @@ namespace cAlgo.Robots
 
             double spreadPips = (Symbol.Ask - Symbol.Bid) / Symbol.PipSize;
             double spreadAtrPct = 100.0 * spreadPips / (atrVal / Symbol.PipSize);
-            if (spreadPips > MaxSpreadPips || spreadAtrPct > MaxSpreadAtrPercent) return;
+            if ((MaxSpreadPips > 0 && spreadPips > MaxSpreadPips) || spreadAtrPct > MaxSpreadAtrPercent) return;
 
-            int start = Bars.Count - 1 - EntryLookback;
-            if (start < 1) return;
+            // channel over the EntryLookback bars BEFORE the signal bar
+            // (the signal bar itself must be excluded, otherwise close can
+            // never exceed its own high and no entry is ever possible)
+            int start = Bars.Count - 2 - EntryLookback;
+            if (start < 0) return;
 
             double highest = double.MinValue;
             double lowest = double.MaxValue;
-            for (int i = start; i < Bars.Count - 1; i++)
+            for (int i = start; i <= Bars.Count - 3; i++)
             {
                 highest = Math.Max(highest, Bars.HighPrices[i]);
                 lowest = Math.Min(lowest, Bars.LowPrices[i]);
@@ -224,40 +245,61 @@ namespace cAlgo.Robots
 
         // ------------------------- Exits -------------------------
 
+        private bool CloseBelowChannel(int lookback)
+        {
+            int start = Bars.Count - 2 - lookback;
+            if (start < 0) return false;
+            double lowest = double.MaxValue;
+            for (int i = start; i <= Bars.Count - 3; i++)
+                lowest = Math.Min(lowest, Bars.LowPrices[i]);
+            return Bars.ClosePrices.Last(1) < lowest;
+        }
+
+        private bool CloseAboveChannel(int lookback)
+        {
+            int start = Bars.Count - 2 - lookback;
+            if (start < 0) return false;
+            double highest = double.MinValue;
+            for (int i = start; i <= Bars.Count - 3; i++)
+                highest = Math.Max(highest, Bars.HighPrices[i]);
+            return Bars.ClosePrices.Last(1) > highest;
+        }
+
         private bool CheckChannelExit()
         {
             bool closed = false;
-            int start = Bars.Count - 1 - ExitLookback;
-            if (start < 1) return false;
 
             foreach (var pos in Positions.FindAll(TradeLabel, SymbolName))
             {
-                if (pos.TradeType == TradeType.Buy)
-                {
-                    double lowest = double.MaxValue;
-                    for (int i = start; i < Bars.Count - 1; i++)
-                        lowest = Math.Min(lowest, Bars.LowPrices[i]);
-                    if (Bars.ClosePrices.Last(1) < lowest)
-                    {
-                        var r = ClosePosition(pos);
-                        if (r.IsSuccessful) closed = true;
-                        else Print("Channel exit failed: {0}", r.Error);
-                    }
-                }
-                else
-                {
-                    double highest = double.MinValue;
-                    for (int i = start; i < Bars.Count - 1; i++)
-                        highest = Math.Max(highest, Bars.HighPrices[i]);
-                    if (Bars.ClosePrices.Last(1) > highest)
-                    {
-                        var r = ClosePosition(pos);
-                        if (r.IsSuccessful) closed = true;
-                        else Print("Channel exit failed: {0}", r.Error);
-                    }
-                }
+                bool exit = pos.TradeType == TradeType.Buy
+                    ? CloseBelowChannel(ExitLookback)
+                    : CloseAboveChannel(ExitLookback);
+                if (!exit) continue;
+
+                var r = ClosePosition(pos);
+                if (r.IsSuccessful) closed = true;
+                else Print("Channel exit failed: {0}", r.Error);
             }
             return closed;
+        }
+
+        private void CheckObMaxChannelExit()
+        {
+            if (!EnableObMaxManagement || !ObMaxUseChannelExit) return;
+
+            foreach (var pos in Positions.FindAll(ObMaxLabel, SymbolName))
+            {
+                bool exit = pos.TradeType == TradeType.Buy
+                    ? CloseBelowChannel(ExitLookback)
+                    : CloseAboveChannel(ExitLookback);
+                if (!exit) continue;
+
+                var r = ClosePosition(pos);
+                if (r.IsSuccessful)
+                    Print("OBMax channel exit #{0} closed", pos.Id);
+                else
+                    Print("OBMax channel exit failed #{0}: {1}", pos.Id, r.Error);
+            }
         }
 
         private void ManageOpenPositions()
@@ -285,6 +327,12 @@ namespace cAlgo.Robots
                             Print("Trailing modify failed: {0}", modify.Error);
                     }
                 }
+                else
+                {
+                    var modify = ModifyPosition(pos, trail, pos.TakeProfit, ProtectionType.Absolute);
+                    if (!modify.IsSuccessful)
+                        Print("Trailing SL set failed: {0}", modify.Error);
+                }
 
                 // partial at 1R
                 if (PartialClosePercent > 0 && !_partialDone.Contains(pos.Id) &&
@@ -310,6 +358,45 @@ namespace cAlgo.Robots
                     _partialDone.Add(pos.Id);
                     Print("1R reached: {0}% closed", PartialClosePercent);
                 }
+            }
+        }
+
+        // --------------------- OrderBlockMax trailing ---------------------
+
+        private void ManageObMaxPositions()
+        {
+            if (!EnableObMaxManagement) return;
+
+            double atrVal = _atr.Result.Last(1);
+            if (atrVal <= 0) return;
+
+            foreach (var pos in Positions.FindAll(ObMaxLabel, SymbolName))
+            {
+                bool isBuy = pos.TradeType == TradeType.Buy;
+
+                double trail = Math.Round(isBuy
+                    ? Symbol.Bid - ObMaxChandelierAtrMult * atrVal
+                    : Symbol.Ask + ObMaxChandelierAtrMult * atrVal, Symbol.Digits);
+
+                double minImprove = ObMaxTrailStepPips * Symbol.PipSize;
+                if (pos.StopLoss.HasValue)
+                {
+                    bool improves = isBuy ? trail > pos.StopLoss.Value + minImprove
+                                          : trail < pos.StopLoss.Value - minImprove;
+                    if (!improves) continue;
+                }
+                else if (isBuy ? trail >= Symbol.Bid : trail <= Symbol.Ask)
+                {
+                    continue;
+                }
+
+                // SL only, never widened, TP untouched (OrderBlockMax keeps
+                // managing its own BE/paliers and requires its TP intact)
+                var modify = ModifyPosition(pos, trail, pos.TakeProfit, ProtectionType.Absolute);
+                if (modify.IsSuccessful)
+                    Print("OBMax trailing SL #{0} -> {1}", pos.Id, trail);
+                else
+                    Print("OBMax trailing modify failed #{0}: {1}", pos.Id, modify.Error);
             }
         }
 
@@ -364,7 +451,8 @@ namespace cAlgo.Robots
 
         protected override void OnStop()
         {
-            Print("Bot stopped. Open bot positions: {0}", Positions.FindAll(TradeLabel, SymbolName).Length);
+            Print("Bot stopped. Open bot positions: {0}, OBMax positions: {1}",
+                Positions.FindAll(TradeLabel, SymbolName).Length, Positions.FindAll(ObMaxLabel, SymbolName).Length);
         }
     }
 }
