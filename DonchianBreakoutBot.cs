@@ -67,8 +67,11 @@ namespace cAlgo.Robots
         [Parameter("Max Consecutive Losses", DefaultValue = 4, MinValue = 1, Group = "Risk")]
         public int MaxConsecutiveLosses { get; set; }
 
-        [Parameter("Max Spread (Pips)", DefaultValue = 50.0, MinValue = 1.0, Group = "Risk")]
+        [Parameter("Max Spread (Pips)", DefaultValue = 250.0, MinValue = 1.0, Group = "Risk")]
         public double MaxSpreadPips { get; set; }
+
+        [Parameter("Max Spread (% of ATR)", DefaultValue = 25.0, MinValue = 1.0, Group = "Risk")]
+        public double MaxSpreadAtrPercent { get; set; }
 
         [Parameter("Partial Close % At 1R", DefaultValue = 40, MinValue = 0, MaxValue = 90, Group = "Exits")]
         public int PartialClosePercent { get; set; }
@@ -109,6 +112,12 @@ namespace cAlgo.Robots
             Print("Calibration: PipSize={0}, PipValue={1}, spread={2:F1} pips, minVol={3}, ATR(15m)={4:F1} pips",
                 Symbol.PipSize, Symbol.PipValue, (Symbol.Ask - Symbol.Bid) / Symbol.PipSize,
                 Symbol.VolumeInUnitsMin, _atr.Result.Last(1) / Symbol.PipSize);
+
+            double sp = (Symbol.Ask - Symbol.Bid) / Symbol.PipSize;
+            double spAtrPct = 100.0 * sp / (_atr.Result.Last(1) / Symbol.PipSize);
+            if (sp > MaxSpreadPips || spAtrPct > MaxSpreadAtrPercent)
+                Print("WARNING: current spread {0:F1} pips ({1:F1}% of ATR) exceeds caps ({2:F0} pips / {3:F0}% ATR). No trades until spread or caps allow it.",
+                    sp, spAtrPct, MaxSpreadPips, MaxSpreadAtrPercent);
         }
 
         protected override void OnTick()
@@ -133,7 +142,8 @@ namespace cAlgo.Robots
             if (Positions.FindAll(TradeLabel, SymbolName).Length > 0) return;
 
             double spreadPips = (Symbol.Ask - Symbol.Bid) / Symbol.PipSize;
-            if (spreadPips > MaxSpreadPips) return;
+            double spreadAtrPct = 100.0 * spreadPips / (atrVal / Symbol.PipSize);
+            if (spreadPips > MaxSpreadPips || spreadAtrPct > MaxSpreadAtrPercent) return;
 
             double atrVal = _atr.Result.Last(1);
             if (atrVal <= 0) return;
