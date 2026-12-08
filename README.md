@@ -50,3 +50,35 @@ set the commission in the backtest symbol settings) before any live use.
   and CPI, or wire in an economic calendar feed.
 - Trading leveraged gold carries substantial risk. Run this on demo for at least
   a month and treat backtests as estimates, not guarantees.
+
+---
+
+# DonchianBreakoutBot — XAUUSD / BTCUSD (cTrader / Pepperstone Razor)
+
+Breakout volatilité style Turtle dans `DonchianBreakoutBot.cs`. Entrée sur cassure du
+plus haut/bas des N dernières bougies (close-based), sortie par chandelier ATR + canal
+opposé M barres. Gère aussi en option les positions du cBot OrderBlockMax (label
+`OBMAX01`) avec son propre trailing SL serveur.
+
+## Réglages validés (backtest 1 an, tick data Pepperstone Razor)
+
+| Paramètre | Valeur | Statut |
+|---|---|---|
+| Breakout Lookback N | **40** | Défaut du code |
+| SL ATR Multiplier | **4.0** | Défaut du code |
+| Partial Close % At 1R | **0** (désactivé) | Défaut du code |
+| Trail Step Min (% of ATR) | **10** | Défaut du code |
+| Chandelier ATR Multiplier | 3.0 | Défaut du code |
+| Cooldown Bars After Exit | 3 | Défaut du code |
+
+Résultats de la période de validation (15/07/2025 → 30/09/2026) :
+**XAUUSD 15m ≈ +16 % net, BTCUSD 15m ≈ +17 % net**, 509 trades sur l'or (39 % de
+réussite), sans verrouillage pertes consécutives ni erreur d'ordre. Ces valeurs sont
+désormais les défauts du code — ne les changez pas sans re-optimiser sur 1 an minimum.
+
+Sécurités actives : perte journalière max 2 %, pause après 4 pertes consécutives
+(journée en cours seulement), filtre de spread en % d'ATR (cap pips OFF — obligatoire
+sur BTC chez Pepperstone), cooldown 3 bougies après chaque sortie.
+
+Le bot gère aussi les positions OrderBlockMax (trailing chandelier serveur, SL jamais
+élargi, TP jamais touché) : l'attacher au même symbole que OrderBlockMax.

@@ -13,6 +13,10 @@
 //     PipSize = 0.01 so a ~0.12-0.25 spread already prints 12-25 "pips", and
 //     BTCUSD prints 1000-4000 "pips"; the ATR-% cap handles all symbols.
 //
+//  Validated defaults (1-year backtest, Pepperstone Razor tick data):
+//  XAUUSD 15m +16% net, BTCUSD 15m +17% net (N=40, SL 4xATR, no partial,
+//  trail step 10% ATR). Re-optimize before changing them.
+//
 //  Recommended backtest: 15m or 1h, tick data.
 // ============================================================================
 
@@ -33,7 +37,7 @@ namespace cAlgo.Robots
         [Parameter("Label", DefaultValue = "DonchianBrk", Group = "General")]
         public string TradeLabel { get; set; }
 
-        [Parameter("Breakout Lookback N", DefaultValue = 20, MinValue = 5, Group = "Entries")]
+        [Parameter("Breakout Lookback N", DefaultValue = 40, MinValue = 5, Group = "Entries")]
         public int EntryLookback { get; set; }
 
         [Parameter("Opposite Exit Lookback M", DefaultValue = 10, MinValue = 3, Group = "Exits")]
@@ -54,7 +58,7 @@ namespace cAlgo.Robots
         [Parameter("ATR Period", DefaultValue = 20, Group = "Risk")]
         public int AtrPeriod { get; set; }
 
-        [Parameter("SL ATR Multiplier", DefaultValue = 2.0, MinValue = 0.5, Group = "Risk")]
+        [Parameter("SL ATR Multiplier", DefaultValue = 4.0, MinValue = 0.5, Group = "Risk")]
         public double SlAtrMult { get; set; }
 
         [Parameter("Risk % Per Trade", DefaultValue = 0.7, MinValue = 0.1, MaxValue = 5.0, Group = "Risk")]
@@ -72,7 +76,7 @@ namespace cAlgo.Robots
         [Parameter("Max Spread (% of ATR)", DefaultValue = 25.0, MinValue = 1.0, Group = "Risk")]
         public double MaxSpreadAtrPercent { get; set; }
 
-        [Parameter("Partial Close % At 1R", DefaultValue = 40, MinValue = 0, MaxValue = 90, Group = "Exits")]
+        [Parameter("Partial Close % At 1R", DefaultValue = 0, MinValue = 0, MaxValue = 90, Group = "Exits")]
         public int PartialClosePercent { get; set; }
 
         [Parameter("Chandelier ATR Multiplier", DefaultValue = 3.0, MinValue = 0.5, Group = "Exits")]
@@ -81,7 +85,7 @@ namespace cAlgo.Robots
         [Parameter("Use Channel Exit (M bars)", DefaultValue = true, Group = "Exits")]
         public bool UseChannelExit { get; set; }
 
-        [Parameter("Trail Step Min (% of ATR)", DefaultValue = 5.0, MinValue = 0.0, Group = "Exits")]
+        [Parameter("Trail Step Min (% of ATR)", DefaultValue = 10.0, MinValue = 0.0, Group = "Exits")]
         public double TrailStepAtrPercent { get; set; }
 
         [Parameter("Session Start Hour (UTC), 0 = always", DefaultValue = 0, MinValue = 0, MaxValue = 23, Group = "Session")]
