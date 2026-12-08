@@ -48,6 +48,9 @@ namespace cAlgo.Robots
         [Parameter("Allow Both Directions", DefaultValue = true, Group = "Entries")]
         public bool BothDirections { get; set; }
 
+        [Parameter("Cooldown Bars After Exit", DefaultValue = 3, MinValue = 0, Group = "Entries")]
+        public int ExitCooldownBars { get; set; }
+
         [Parameter("ATR Period", DefaultValue = 20, Group = "Risk")]
         public int AtrPeriod { get; set; }
 
@@ -77,6 +80,9 @@ namespace cAlgo.Robots
 
         [Parameter("Use Channel Exit (M bars)", DefaultValue = true, Group = "Exits")]
         public bool UseChannelExit { get; set; }
+
+        [Parameter("Trail Step Min (% of ATR)", DefaultValue = 5.0, MinValue = 0.0, Group = "Exits")]
+        public double TrailStepAtrPercent { get; set; }
 
         [Parameter("Session Start Hour (UTC), 0 = always", DefaultValue = 0, MinValue = 0, MaxValue = 23, Group = "Session")]
         public int SessionStartHour { get; set; }
@@ -108,6 +114,7 @@ namespace cAlgo.Robots
         private readonly Dictionary<long, double> _initialRisk = new Dictionary<long, double>();
 
         private DateTime _currentDate = DateTime.MinValue;
+        private DateTime _haltDate = DateTime.MinValue;
         private double _dayStartBalance;
 
         // ------------------------- Lifecycle -------------------------
@@ -119,6 +126,7 @@ namespace cAlgo.Robots
 
             _currentDate = Server.Time.Date;
             _dayStartBalance = Account.Balance;
+            Positions.Closed += OnOwnPositionClosed;
 
             Print("Calibration: PipSize={0}, PipValue={1}, spread={2:F1} pips, minVol={3}, ATR={4:F1} pips",
                 Symbol.PipSize, Symbol.PipValue, (Symbol.Ask - Symbol.Bid) / Symbol.PipSize,
@@ -156,8 +164,17 @@ namespace cAlgo.Robots
             if (ownChannelClosed) return;
 
             if (DailyLossExceeded() && Positions.FindAll(TradeLabel, SymbolName).Length == 0) return;
-            if (ConsecutiveLosses() >= MaxConsecutiveLosses) return;
+            if (ConsecutiveLossesToday() >= MaxConsecutiveLosses)
+            {
+                if (_haltDate != Server.Time.Date)
+                {
+                    _haltDate = Server.Time.Date;
+                    Print("Entries halted until next UTC day: {0} consecutive losses today", MaxConsecutiveLosses);
+                }
+                return;
+            }
             if (Positions.FindAll(TradeLabel, SymbolName).Length > 0) return;
+            if (InCooldown()) return;
 
             double atrVal = _atr.Result.Last(1);
             if (atrVal <= 0) return;
@@ -318,8 +335,9 @@ namespace cAlgo.Robots
 
                 if (pos.StopLoss.HasValue)
                 {
-                    bool improves = isBuy ? trail > pos.StopLoss.Value + Symbol.PipSize
-                                          : trail < pos.StopLoss.Value - Symbol.PipSize;
+                    double minImprove = Math.Max(Symbol.PipSize, atrVal * TrailStepAtrPercent / 100.0);
+                    bool improves = isBuy ? trail > pos.StopLoss.Value + minImprove
+                                          : trail < pos.StopLoss.Value - minImprove;
                     if (improves)
                     {
                         var modify = ModifyPosition(pos, trail, pos.TakeProfit, ProtectionType.Absolute);
@@ -378,7 +396,7 @@ namespace cAlgo.Robots
                     ? Symbol.Bid - ObMaxChandelierAtrMult * atrVal
                     : Symbol.Ask + ObMaxChandelierAtrMult * atrVal, Symbol.Digits);
 
-                double minImprove = ObMaxTrailStepPips * Symbol.PipSize;
+                double minImprove = Math.Max(ObMaxTrailStepPips * Symbol.PipSize, atrVal * TrailStepAtrPercent / 100.0);
                 if (pos.StopLoss.HasValue)
                 {
                     bool improves = isBuy ? trail > pos.StopLoss.Value + minImprove
@@ -436,21 +454,45 @@ namespace cAlgo.Robots
             return (realized + floating) <= -limit;
         }
 
-        private int ConsecutiveLosses()
+        private int ConsecutiveLossesToday()
         {
             int count = 0;
             for (int i = History.Count - 1; i >= 0; i--)
             {
                 var h = History[i];
                 if (h.Label != TradeLabel || h.SymbolName != SymbolName) continue;
+                if (h.ClosingTime.Date != Server.Time.Date) break;
                 if (h.NetProfit < 0) count++;
                 else break;
             }
             return count;
         }
 
+        private bool InCooldown()
+        {
+            if (ExitCooldownBars <= 0 || History.Count == 0 || Bars.Count < 4) return false;
+            TimeSpan tf = Bars.OpenTimes.Last(2) - Bars.OpenTimes.Last(3);
+            if (tf <= TimeSpan.Zero) return false;
+            DateTime limit = Bars.OpenTimes.Last(1) - TimeSpan.FromTicks(tf.Ticks * ExitCooldownBars);
+            for (int i = History.Count - 1; i >= 0; i--)
+            {
+                var h = History[i];
+                if (h.Label != TradeLabel || h.SymbolName != SymbolName) continue;
+                return h.ClosingTime > limit;
+            }
+            return false;
+        }
+
+        private void OnOwnPositionClosed(PositionClosedEventArgs args)
+        {
+            var p = args.Position;
+            if (p.Label != TradeLabel || p.SymbolName != SymbolName) return;
+            Print("CLOSED {0} #{1} net {2:F2} {3}", p.TradeType, p.Id, p.NetProfit, Account.Asset.Name);
+        }
+
         protected override void OnStop()
         {
+            Positions.Closed -= OnOwnPositionClosed;
             Print("Bot stopped. Open bot positions: {0}, OBMax positions: {1}",
                 Positions.FindAll(TradeLabel, SymbolName).Length, Positions.FindAll(ObMaxLabel, SymbolName).Length);
         }
