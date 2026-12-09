@@ -138,7 +138,7 @@ namespace cAlgo.Robots
             _dayStartBalance = Account.Balance;
             Positions.Closed += OnOwnPositionClosed;
 
-            Print("[ComexOpen] Demarrage : pre-ouverture {0}:00-{1}:{2:D2} UTC, entrees jusqu'a {3}:00, flat {4}:{5:D2} | proxy {6} {7}",
+            Print("[ComexOpen] Demarrage : pre-ouverture {0}:00-{1}:{2:D2} UTC, entrees jusqu'a {3}:00, flat {4}:{5:D2} | proxy {6}",
                 PreOpenStartHour, ComexOpenHour, ComexOpenMinute, EntriesUntilHour, FlatHour, FlatMinute,
                 UseUsdProxyFilter ? ProxySymbol : "OFF");
         }
