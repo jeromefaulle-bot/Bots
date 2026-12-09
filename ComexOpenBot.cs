@@ -296,7 +296,7 @@ namespace cAlgo.Robots
                 _initialRiskPrice[pos.Id] = risk;
                 _breakevenDone[pos.Id] = false;
                 Print("[ComexOpen] Ouvert {0} {1} unites @ {2} | range [{3} - {4}] | SL {5:F1}p TP {6:F1}p | risque {7:F2}",
-                    tradeType, volume, entry, Price(rangeLow), Price(rangeHigh), slPips, tpPips, actualRisk);
+                    tradeType, volume, entry, rangeLow, rangeHigh, slPips, tpPips, actualRisk);
             }
             else
             {
