@@ -24,6 +24,7 @@
 // ============================================================================
 
 using System;
+using System.Collections.Generic;
 using cAlgo.API;
 using cAlgo.API.Indicators;
 using cAlgo.API.Internals;
@@ -66,7 +67,7 @@ namespace cAlgo.Indicators
         [Parameter("Alerte volatilite (x ATR moyen)", DefaultValue = 2.0, MinValue = 1.1, Group = "Calculs")]
         public double HighVolAtrMult { get; set; }
 
-        [Output("Hidden", PlotType.DiscontinuousLine, LineColor = "Transparent")]
+        [Output("Hidden")]
         public IndicatorDataSeries Hidden { get; set; }
 
         private AverageTrueRange _atr;
@@ -263,7 +264,7 @@ namespace cAlgo.Indicators
             }
 
             Chart.DrawTrendLine(Prefix + tag + "AB", t0, side.AbandonLevel, t1, side.AbandonLevel,
-                side.AbandonHit ? Color.Red : Color.FromArgb(160, Color.Red), 3, LineStyle.Solid_Dot);
+                side.AbandonHit ? Color.Red : Color.FromArgb(160, Color.Red), 3, LineStyle.Dots);
             Chart.DrawText(Prefix + tag + "ABlbl", "ABANDON", t1, side.AbandonLevel, Color.Red);
 
             if (side.Steps > 0 && !double.IsNaN(side.AvgEntry))
@@ -333,7 +334,7 @@ namespace cAlgo.Indicators
         private string Price(double x) { return double.IsNaN(x) ? "--" : x.ToString("F" + Symbol.Digits); }
         private string Num(double x) { return double.IsNaN(x) || double.IsInfinity(x) ? "--" : x.ToString("F2"); }
 
-        protected override void OnUnloaded()
+        protected override void OnDestroy()
         {
             try
             {
