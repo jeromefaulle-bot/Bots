@@ -50,6 +50,15 @@ namespace cAlgo.Robots
         [Parameter("RSI Period", DefaultValue = 14, MinValue = 2, Group = "Entries")]
         public int RsiPeriod { get; set; }
 
+        [Parameter("Pullback Depth (x ATR)", DefaultValue = 0.5, MinValue = 0.0, Group = "Entries")]
+        public double PullbackDepthAtrMult { get; set; }
+
+        [Parameter("Pullback Valid Bars", DefaultValue = 5, MinValue = 1, Group = "Entries")]
+        public int PullbackValidBars { get; set; }
+
+        [Parameter("Max Trades Per Day", DefaultValue = 8, MinValue = 1, Group = "Entries")]
+        public int MaxTradesPerDay { get; set; }
+
         [Parameter("Allow Both Directions", DefaultValue = true, Group = "Entries")]
         public bool BothDirections { get; set; }
 
@@ -98,6 +107,9 @@ namespace cAlgo.Robots
 
         private readonly Dictionary<long, double> _initialRiskPrice = new Dictionary<long, double>();
         private readonly Dictionary<long, bool> _breakevenDone = new Dictionary<long, bool>();
+
+        private int _longPullbackAge = int.MaxValue;
+        private int _shortPullbackAge = int.MaxValue;
 
         private DateTime _currentDate = DateTime.MinValue;
         private double _dayStartBalance;
@@ -173,13 +185,34 @@ namespace cAlgo.Robots
             if (!rsiOk) return;
 
             int signal = 0;
-            if (upTrend && low <= emaF && close > emaF && close > open)
+            if (upTrend && low <= emaF && close > emaF && close > open && _longPullbackAge <= PullbackValidBars)
                 signal = 1;
-            else if (downTrend && BothDirections && high >= emaF && close < emaF && close < open)
+            else if (downTrend && BothDirections && high >= emaF && close < emaF && close < open && _shortPullbackAge <= PullbackValidBars)
                 signal = -1;
 
-            if (signal != 0)
+            _longPullbackAge = upTrend && low <= emaF - PullbackDepthAtrMult * atrVal ? 0 : _longPullbackAge + 1;
+            _shortPullbackAge = downTrend && high >= emaF + PullbackDepthAtrMult * atrVal ? 0 : _shortPullbackAge + 1;
+
+            if (signal != 0 && TradesOpenedToday() < MaxTradesPerDay)
                 OpenTrade(signal, atrVal, tpDist, slDist);
+            if (signal != 0)
+            {
+                _longPullbackAge = int.MaxValue;
+                _shortPullbackAge = int.MaxValue;
+            }
+        }
+
+        private int TradesOpenedToday()
+        {
+            int count = 0;
+            for (int i = History.Count - 1; i >= 0; i--)
+            {
+                var h = History[i];
+                if (h.Label != TradeLabel || h.SymbolName != SymbolName) continue;
+                if (h.OpeningTime.Date == Server.Time.Date) count++;
+                else break;
+            }
+            return count;
         }
 
         // ------------------------- Trade execution -------------------------
