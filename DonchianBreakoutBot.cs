@@ -22,7 +22,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Xml.Serialization;
 using cAlgo.API;
 using cAlgo.API.Indicators;
 using cAlgo.API.Internals;
@@ -52,6 +54,15 @@ namespace cAlgo.Robots
         [Parameter("Allow Both Directions", DefaultValue = true, Group = "Entries")]
         public bool BothDirections { get; set; }
 
+        [Parameter("ATR Regime Min Percentile %, 0 = off", DefaultValue = 25.0, MinValue = 0.0, MaxValue = 95.0, Group = "Entries")]
+        public double AtrRegimePercentile { get; set; }
+
+        [Parameter("Expansion Bar Min (% ATR), 0 = off", DefaultValue = 80.0, MinValue = 0.0, Group = "Entries")]
+        public double ExpansionAtrPercent { get; set; }
+
+        [Parameter("Max Entry Distance (x ATR), 0 = off", DefaultValue = 1.0, MinValue = 0.0, Group = "Entries")]
+        public double MaxEntryDistanceAtr { get; set; }
+
         [Parameter("Cooldown Bars After Exit", DefaultValue = 3, MinValue = 0, Group = "Entries")]
         public int ExitCooldownBars { get; set; }
 
@@ -76,6 +87,9 @@ namespace cAlgo.Robots
         [Parameter("Max Spread (% of ATR)", DefaultValue = 25.0, MinValue = 1.0, Group = "Risk")]
         public double MaxSpreadAtrPercent { get; set; }
 
+        [Parameter("Max Heat Total % (own + OBMax), 0 = off", DefaultValue = 3.0, MinValue = 0.0, Group = "Risk")]
+        public double MaxHeatPercent { get; set; }
+
         [Parameter("Partial Close % At 1R", DefaultValue = 0, MinValue = 0, MaxValue = 90, Group = "Exits")]
         public int PartialClosePercent { get; set; }
 
@@ -87,6 +101,12 @@ namespace cAlgo.Robots
 
         [Parameter("Trail Step Min (% of ATR)", DefaultValue = 10.0, MinValue = 0.0, Group = "Exits")]
         public double TrailStepAtrPercent { get; set; }
+
+        [Parameter("Resserrer suivi a 2R (style OBMax)", DefaultValue = true, Group = "Exits")]
+        public bool TightenAt2R { get; set; }
+
+        [Parameter("Gap suivi serre (pips)", DefaultValue = 7.0, MinValue = 0.1, Group = "Exits")]
+        public double TightTrailGapPips { get; set; }
 
         [Parameter("Session Start Hour (UTC), 0 = always", DefaultValue = 0, MinValue = 0, MaxValue = 23, Group = "Session")]
         public int SessionStartHour { get; set; }
@@ -111,15 +131,86 @@ namespace cAlgo.Robots
 
         // ------------------------- State -------------------------
 
+        public class DonchianState
+        {
+            public int Version = 1;
+            public DateTime HaltDate;
+            public List<PositionRow> Rows = new List<PositionRow>();
+        }
+
+        public class PositionRow
+        {
+            public int PositionId;
+            public double RiskPerUnit;
+            public double BestMove;
+            public bool PartialDone;
+        }
+
         private AverageTrueRange _atr;
         private ExponentialMovingAverage _trendEma;
 
-        private readonly HashSet<long> _partialDone = new HashSet<long>();
-        private readonly Dictionary<long, double> _initialRisk = new Dictionary<long, double>();
+        private readonly XmlSerializer _serializer = new XmlSerializer(typeof(DonchianState));
+        private DonchianState _state = new DonchianState();
 
         private DateTime _currentDate = DateTime.MinValue;
-        private DateTime _haltDate = DateTime.MinValue;
         private double _dayStartBalance;
+        private DateTime _lastSkipLog = DateTime.MinValue;
+
+        private string StorageKey
+        {
+            get { return "DonchianBreakoutBot " + SymbolName + " " + TradeLabel; }
+        }
+
+        private void LoadState()
+        {
+            try
+            {
+                string saved = LocalStorage.GetString(StorageKey, LocalStorageScope.Instance);
+                if (!string.IsNullOrEmpty(saved))
+                {
+                    using (var rd = new StringReader(saved))
+                        _state = (DonchianState)_serializer.Deserialize(rd) ?? new DonchianState();
+                }
+            }
+            catch (Exception ex) { Print("State load failed: {0}", ex.Message); _state = new DonchianState(); }
+            if (_state.Rows == null) _state.Rows = new List<PositionRow>();
+            var open = new HashSet<int>(Positions.FindAll(TradeLabel, SymbolName).Select(p => p.Id));
+            _state.Rows.RemoveAll(r => !open.Contains(r.PositionId));
+            SaveState();
+        }
+
+        private bool SaveState()
+        {
+            try
+            {
+                using (var wr = new StringWriter())
+                {
+                    _serializer.Serialize(wr, _state);
+                    LocalStorage.SetString(StorageKey, wr.ToString(), LocalStorageScope.Instance);
+                    LocalStorage.Flush(LocalStorageScope.Instance);
+                }
+                return true;
+            }
+            catch (Exception ex) { Print("State save failed: {0}", ex.Message); return false; }
+        }
+
+        private PositionRow Row(int positionId)
+        {
+            var row = _state.Rows.FirstOrDefault(r => r.PositionId == positionId);
+            if (row == null)
+            {
+                row = new PositionRow { PositionId = positionId };
+                _state.Rows.Add(row);
+            }
+            return row;
+        }
+
+        private void SkipLog(string message)
+        {
+            if ((Server.Time - _lastSkipLog).TotalHours < 1) return;
+            _lastSkipLog = Server.Time;
+            Print("[Skip] " + message);
+        }
 
         // ------------------------- Lifecycle -------------------------
 
@@ -130,6 +221,7 @@ namespace cAlgo.Robots
 
             _currentDate = Server.Time.Date;
             _dayStartBalance = Account.Balance;
+            LoadState();
             Positions.Closed += OnOwnPositionClosed;
 
             Print("Calibration: PipSize={0}, PipValue={1}, spread={2:F1} pips, minVol={3}, ATR={4:F1} pips",
@@ -170,9 +262,10 @@ namespace cAlgo.Robots
             if (DailyLossExceeded() && Positions.FindAll(TradeLabel, SymbolName).Length == 0) return;
             if (ConsecutiveLossesToday() >= MaxConsecutiveLosses)
             {
-                if (_haltDate != Server.Time.Date)
+                if (_state.HaltDate != Server.Time.Date)
                 {
-                    _haltDate = Server.Time.Date;
+                    _state.HaltDate = Server.Time.Date;
+                    SaveState();
                     Print("Entries halted until next UTC day: {0} consecutive losses today", MaxConsecutiveLosses);
                 }
                 return;
@@ -216,8 +309,57 @@ namespace cAlgo.Robots
                 if (trendOk) signal = -1;
             }
 
-            if (signal != 0)
-                OpenTrade(signal, atrVal);
+            if (signal == 0) return;
+
+            if (AtrRegimePercentile > 0)
+            {
+                int regimeBars = Math.Min(100, _atr.Result.Count - 1);
+                if (regimeBars >= 10)
+                {
+                    var recent = new List<double>(regimeBars);
+                    for (int i = 1; i <= regimeBars; i++) recent.Add(_atr.Result.Last(i));
+                    recent.Sort();
+                    int idx = Math.Max(0, (int)Math.Ceiling(recent.Count * AtrRegimePercentile / 100.0) - 1);
+                    if (atrVal < recent[idx])
+                    {
+                        SkipLog(string.Format("breakout ignored: ATR {0:F1} pips below {1:F0}th percentile ({2:F1} pips)",
+                            atrVal / Symbol.PipSize, AtrRegimePercentile, recent[idx] / Symbol.PipSize));
+                        return;
+                    }
+                }
+            }
+
+            double barRange = Bars.HighPrices[Bars.Count - 2] - Bars.LowPrices[Bars.Count - 2];
+            if (ExpansionAtrPercent > 0 && barRange < ExpansionAtrPercent / 100.0 * atrVal)
+            {
+                SkipLog(string.Format("breakout ignored: signal bar range {0:F0}% of ATR < {1:F0}%",
+                    100.0 * barRange / atrVal, ExpansionAtrPercent));
+                return;
+            }
+
+            if (MaxEntryDistanceAtr > 0)
+            {
+                double chase = signal > 0 ? close - highest : lowest - close;
+                if (chase > MaxEntryDistanceAtr * atrVal)
+                {
+                    SkipLog(string.Format("breakout ignored: entry {0:F2} ATR beyond channel > {1:F2}",
+                        chase / atrVal, MaxEntryDistanceAtr));
+                    return;
+                }
+            }
+
+            if (MaxHeatPercent > 0)
+            {
+                double heat = OpenHeatPercent();
+                if (heat + RiskPercent > MaxHeatPercent + 1e-9)
+                {
+                    SkipLog(string.Format("trade skipped: portfolio heat {0:F2}% + new {1:F2}% > cap {2:F2}%",
+                        heat, RiskPercent, MaxHeatPercent));
+                    return;
+                }
+            }
+
+            OpenTrade(signal, atrVal);
         }
 
         // ------------------------- Trade execution -------------------------
@@ -253,8 +395,11 @@ namespace cAlgo.Robots
 
             if (result.IsSuccessful && result.Position != null)
             {
-                _partialDone.Remove(result.Position.Id);
-                _initialRisk[result.Position.Id] = riskPerUnit;
+                var row = Row(result.Position.Id);
+                row.RiskPerUnit = riskPerUnit;
+                row.PartialDone = false;
+                row.BestMove = result.Position.EntryPrice;
+                SaveState();
                 Print("Opened {0} {1} units @ {2}, SL {3}, risk {4:F2}",
                     tradeType, volume, entry, sl, actualRisk);
             }
@@ -328,14 +473,45 @@ namespace cAlgo.Robots
             double atrVal = _atr.Result.Last(1);
             if (atrVal <= 0) return;
 
+            bool stateChanged = false;
             foreach (var pos in Positions.FindAll(TradeLabel, SymbolName))
             {
                 bool isBuy = pos.TradeType == TradeType.Buy;
+                var row = Row(pos.Id);
 
-                // chandelier trailing stop
+                double quote = isBuy ? Symbol.Bid : Symbol.Ask;
+                if (row.BestMove == 0)
+                {
+                    row.BestMove = quote;
+                    stateChanged = true;
+                }
+                else if (isBuy ? quote > row.BestMove : quote < row.BestMove)
+                {
+                    row.BestMove = quote;
+                    stateChanged = true;
+                }
+
+                // stage 1: chandelier trailing stop
                 double trail = isBuy
                     ? Symbol.Bid - ChandelierAtrMult * atrVal
                     : Symbol.Ask + ChandelierAtrMult * atrVal;
+
+                // stage 2: OBMax-style fixed-gap trail once +2R (tighten only)
+                if (TightenAt2R && row.RiskPerUnit > 0 && row.BestMove > 0)
+                {
+                    double favorable = isBuy ? row.BestMove - pos.EntryPrice
+                                             : pos.EntryPrice - row.BestMove;
+                    if (favorable >= 2.0 * row.RiskPerUnit)
+                    {
+                        double gap = TightTrailGapPips * Symbol.PipSize;
+                        double raw = isBuy ? row.BestMove - gap : row.BestMove + gap;
+                        double candidate = isBuy ? Math.Max(raw, pos.EntryPrice)
+                                                 : Math.Min(raw, pos.EntryPrice);
+                        candidate = Math.Round(candidate, Symbol.Digits);
+                        if (isBuy ? candidate < trail : candidate > trail)
+                            trail = candidate;
+                    }
+                }
 
                 if (pos.StopLoss.HasValue)
                 {
@@ -351,17 +527,17 @@ namespace cAlgo.Robots
                 }
                 else
                 {
+                    if (isBuy ? trail >= Symbol.Bid : trail <= Symbol.Ask) continue;
                     var modify = ModifyPosition(pos, trail, pos.TakeProfit, ProtectionType.Absolute);
                     if (!modify.IsSuccessful)
                         Print("Trailing SL set failed: {0}", modify.Error);
                 }
 
                 // partial at 1R
-                if (PartialClosePercent > 0 && !_partialDone.Contains(pos.Id) &&
-                    _initialRisk.TryGetValue(pos.Id, out var riskPerUnit) && riskPerUnit > 0)
+                if (PartialClosePercent > 0 && !row.PartialDone && row.RiskPerUnit > 0)
                 {
-                    bool hit = isBuy ? Symbol.Bid >= pos.EntryPrice + riskPerUnit
-                                     : Symbol.Ask <= pos.EntryPrice - riskPerUnit;
+                    bool hit = isBuy ? Symbol.Bid >= pos.EntryPrice + row.RiskPerUnit
+                                     : Symbol.Ask <= pos.EntryPrice - row.RiskPerUnit;
                     if (!hit) continue;
 
                     double closeVolume = Symbol.NormalizeVolumeInUnits(
@@ -377,10 +553,27 @@ namespace cAlgo.Robots
                         }
                     }
 
-                    _partialDone.Add(pos.Id);
+                    row.PartialDone = true;
+                    stateChanged = true;
                     Print("1R reached: {0}% closed", PartialClosePercent);
                 }
             }
+            if (stateChanged) SaveState();
+        }
+
+        private double OpenHeatPercent()
+        {
+            double equity = Account.Equity;
+            if (equity <= 0) return double.MaxValue;
+            double heat = 0.0;
+            foreach (var pos in Positions.FindAll(TradeLabel, SymbolName)
+                .Concat(Positions.FindAll(ObMaxLabel, SymbolName)))
+            {
+                if (!pos.StopLoss.HasValue) continue;
+                double dist = Math.Abs(pos.EntryPrice - pos.StopLoss.Value);
+                heat += dist * pos.VolumeInUnits * Symbol.PipValue / equity * 100.0;
+            }
+            return heat;
         }
 
         // --------------------- OrderBlockMax trailing ---------------------
@@ -491,12 +684,14 @@ namespace cAlgo.Robots
         {
             var p = args.Position;
             if (p.Label != TradeLabel || p.SymbolName != SymbolName) return;
+            if (_state.Rows.RemoveAll(r => r.PositionId == p.Id) > 0) SaveState();
             Print("CLOSED {0} #{1} net {2:F2} {3}", p.TradeType, p.Id, p.NetProfit, Account.Asset.Name);
         }
 
         protected override void OnStop()
         {
             Positions.Closed -= OnOwnPositionClosed;
+            SaveState();
             Print("Bot stopped. Open bot positions: {0}, OBMax positions: {1}",
                 Positions.FindAll(TradeLabel, SymbolName).Length, Positions.FindAll(ObMaxLabel, SymbolName).Length);
         }

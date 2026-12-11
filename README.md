@@ -82,3 +82,20 @@ sur BTC chez Pepperstone), cooldown 3 bougies après chaque sortie.
 
 Le bot gère aussi les positions OrderBlockMax (trailing chandelier serveur, SL jamais
 élargi, TP jamais touché) : l'attacher au même symbole que OrderBlockMax.
+
+## DonchianBreakoutBot v2 — filtres qualite, heat cap, suivi 2 etages, etat persiste
+
+Nouveautes (chacune desactivable individuellement) :
+
+| Parametre | Defaut | Role |
+|---|---|---|
+| `Max Heat Total % (own + OBMax)` | **3.0** | Refuse une nouvelle entree si le risque ouvert total (positions Donchian + OrderBlockMax, SL actuels vs entree) + le risque du nouveau trade depasse le plafond. Protège du risque cumulé sur le même symbole. |
+| `ATR Regime Min Percentile %` | **25** | Ignore les cassures quand l'ATR(20) est sous son 25e percentile des 100 dernieres barres (chop mort). 0 = off. |
+| `Expansion Bar Min (% ATR)` | **80** | Exige que la bougie signal ait une range >= 80 % de l'ATR (filtre les faux breakouts sur bougies etroites). 0 = off. |
+| `Max Entry Distance (x ATR)` | **1.0** | Refuse les entrees a plus de 1 ATR au-dela du canal (pas de chase). 0 = off. |
+| `Resserrer suivi a 2R (style OBMax)` | **ON** | Au-dela de +2R, le chandelier 3×ATR est remplace par un suivi a gap fixe (`Gap suivi serre (pips)`, defaut **7**), planché au breakeven, jamais elargi — meme mecanisme que le trailing d'OrderBlockMax. |
+| Etat persiste | — | Risque initial, meilleur prix, partial-done et halt pertes consecutives sont sauvegardes en LocalStorage : un redemarrage en cours de trade ne re-déclenche plus le partial et conserve le halt. |
+
+**Attention** : les defauts historiques (+16 % / +17 % net sur 1 an) ont ete valides SANS
+ces filtres. Revalider sur tick data 1 an avant tout reel ; pour reproduire l'ancien
+comportement : heat 0, percentile 0, expansion 0, distance 0, resserrer OFF.
