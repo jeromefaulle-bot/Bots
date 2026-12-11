@@ -129,3 +129,139 @@ contents of `VolumeTpoDeltaBot.cs` → Build → add to a 15m chart on demo → 
 - No news filter — pause the bot around high-impact releases.
 - Trading leveraged products carries substantial risk. Run on demo first and
   treat backtests as estimates, not guarantees.
+élargi, TP jamais touché) : l'attacher au même symbole que OrderBlockMax.
+
+---
+
+# OrderBlockMax — Order Blocks M5/M15 + CHoCH M1 (cTrader)
+
+cBot complet dans `OrderBlockMax.cs`. Détecte les order blocks B1-B2-B3 avec imbalance
+sur M5/M15, les qualifie par un score 5 étoiles (imbalance, Fibo 0.5, tendance EMA200 M5,
+virginité, sweep de liquidité), puis entre sur CHoCH M1 confirmé après retest de la zone.
+
+## Version proportionnelle + sortie suiveuse (mise à jour majeure)
+
+- **Dimensionnement au risque** : le volume est calculé depuis la distance du SL swing M1
+  (`risque % ÷ (SL pips × valeur du pip)`), plafonné à `Risque maximal par trade %`.
+  Fini les refus "risque swing > plafond" et les lots fixes : chaque trade risque le
+  même pourcentage. `Lot plancher` (0 = aucun) ne s'applique que s'il respecte le plafond.
+- **Sortie 100 % suiveuse, sans TP** : l'ordre part sans take profit. Le SL suiveur
+  s'arme dès que le net couvre spread + commissions, puis suit le meilleur prix avec un
+  gap fixe (`Distance suivi (pips)`, défaut **7**), planché au breakeven ; il ne fait que
+  se resserrer (pipeline de SL confirmé serveur). Si le prix revient à travers le niveau
+  suivi avec profit verrouillé, sortie au marché.
+- **Filtre sessions** : deux fenêtres UTC (défaut Londres 07:00–11:00, NY 13:30–16:30)
+  + blocage du rollover 21:55–22:15. Hors fenêtre, aucune entrée.
+- **Objectif journalier proportionnel** : `Objectif journalier % du solde` (défaut 1 %)
+  au lieu d'un montant fixe.
+- **Hygiène mémoire** : zones > 2 jours, signaux et historiques Fibo/EMA sont élagués
+  (état plus léger en run continu).
+
+Paramètres clés : `Risque maximal par trade %` (2.0), `Budget pertes par OB %` (2.0),
+`Distance suivi (pips)` (7.0), `Armer suivi des que net >= 0` (ON), fenêtres de session.
+
+## Symboles recommandés
+
+EURUSD en priorité (spread le plus serré vs SL M1), puis NAS100/US30 avec un gap de
+suivi élargi ; XAUUSD possible avec `Marge SL - multiplicateur spread` plus élevé.
+Éviter le crypto (gaps weekend vs SL swing M1). Valider sur tick data avant tout réel.
+
+## Migration
+
+L'état local sauvegardé (version 85) est incompatible avec cette version (86) : le bot
+affiche "Etat incompatible" au démarrage. Utiliser un nouveau `Identifiant unique`
+(ex. `OBMAX02`) ou supprimer le stockage local de l'instance avant de relancer.
+élargi, TP jamais touché) : l'attacher au même symbole que OrderBlockMax.
+
+## DonchianBreakoutBot v2 — filtres qualite, heat cap, suivi 2 etages, etat persiste
+
+Nouveautes (chacune desactivable individuellement) :
+
+| Parametre | Defaut | Role |
+|---|---|---|
+| `Max Heat Total % (own + OBMax)` | **3.0** | Refuse une nouvelle entree si le risque ouvert total (positions Donchian + OrderBlockMax, SL actuels vs entree) + le risque du nouveau trade depasse le plafond. Protège du risque cumulé sur le même symbole. |
+| `ATR Regime Min Percentile %` | **25** | Ignore les cassures quand l'ATR(20) est sous son 25e percentile des 100 dernieres barres (chop mort). 0 = off. |
+| `Expansion Bar Min (% ATR)` | **80** | Exige que la bougie signal ait une range >= 80 % de l'ATR (filtre les faux breakouts sur bougies etroites). 0 = off. |
+| `Max Entry Distance (x ATR)` | **1.0** | Refuse les entrees a plus de 1 ATR au-dela du canal (pas de chase). 0 = off. |
+| `Resserrer suivi a 2R (style OBMax)` | **ON** | Au-dela de +2R, le chandelier 3×ATR est remplace par un suivi a gap fixe (`Gap suivi serre (pips)`, defaut **7**), planché au breakeven, jamais elargi — meme mecanisme que le trailing d'OrderBlockMax. |
+| Etat persiste | — | Risque initial, meilleur prix, partial-done et halt pertes consecutives sont sauvegardes en LocalStorage : un redemarrage en cours de trade ne re-déclenche plus le partial et conserve le halt. |
+
+**Attention** : les defauts historiques (+16 % / +17 % net sur 1 an) ont ete valides SANS
+ces filtres. Revalider sur tick data 1 an avant tout reel ; pour reproduire l'ancien
+comportement : heat 0, percentile 0, expansion 0, distance 0, resserrer OFF.
+
+---
+# ObmaxProBot (cTrader cBot, C#)
+
+An improved momentum bot for **FX majors** and **Gold (XAUUSD)** on **M5–M15**.
+
+Baseline being improved: `SMA(50) + fast MACD cross + big volume candle` trigger, Obmax style — **no take profit**.
+
+## What's better than the baseline
+
+| Baseline | This bot |
+|---|---|
+| SMA(50) flat trend filter | EMA(20/50) cross state **+ optional higher-timeframe EMA bias** — reacts faster, fewer flat-market whipsaws |
+| "Fast MACD cross" | MACD (9/21/6) signal cross **on closed bar** + histogram slope + optional zero-line filter |
+| "Big volume candle" (arbitrary) | **Relative tick-volume spike** (volume ≥ 1.8× its 20-bar average) + **body ≥ 55% of range** — rejects wicks/news spikes |
+| Fixed pip stop | **ATR-based stop** (2×ATR) — adapts to gold's volatility vs majors |
+| Fixed lots | **Risk-% position sizing** (default 1% per trade) |
+| Only a stop | **Trailing chandelier stop** (2.5×ATR), **breakeven move at 1R**, opposite-signal exit, max-duration exit |
+| Trades anytime | **Spread filter + session windows + day-of-week switches** |
+| Nothing | Loss cooldown, daily loss cap, Friday close-out, max slippage |
+
+## Install
+
+1. cTrader → Automate → New cBot → paste `ObmaxProBot.cs` → Build.
+2. Add to a chart of the symbol/timeframe you want (M5 or M15 recommended).
+
+## Classic setup — recommended starting points
+
+### Timeframes / symbols
+- **EURUSD, GBPUSD, USDJPY**: M15, defaults as-is.
+- **XAUUSD**: M5 or M15; raise `Max Spread (points)` to **350–500** (gold points are much larger), consider `Stop = ATR x` 2.5 and `Trailing = ATR x` 3.0.
+
+### Parameters
+
+| Group | Parameter | Default | Note |
+|---|---|---|---|
+| Entry | Volume SMA Period | 20 | baseline for the spike |
+| Entry | Volume Spike Factor | 1.8 | raise to 2.2 for fewer, cleaner triggers |
+| Entry | Min Body % of Range | 55 | candle quality; raise to 65 on M5 |
+| Trend | EMA Fast / Slow | 20 / 50 | trend state filter |
+| Trend | Use HTF Bias Filter | true | H1 EMA(50) bias — only trade with the bigger flow |
+| MACD | Fast / Slow / Signal | 9 / 21 / 6 | "fast MACD" |
+| MACD | Require Histogram Slope | true | avoids flat-cross fakeouts |
+| MACD | Zero-Line Filter | false | enable for long-bias trend markets |
+| Risk | Risk % Per Trade | 1.0 | |
+| Risk | ATR Period | 14 | |
+| Risk | Stop = ATR x | 2.0 | XAUUSD: 2.5 |
+| Risk | Max Spread (points) | 30 | FX majors; XAUUSD: 350–500 |
+| Risk | Max Slippage (pips) | 3 | order-range cap |
+| Risk | Loss Cooldown (bars) | 10 | pause after 3 straight losses |
+| Risk | Daily Loss Cap % | 4.0 | hard stop for the day |
+| Exit | Trailing = ATR x | 2.5 | the "no TP" profit engine |
+| Exit | Breakeven Trigger (R) | 1.0 | move SL to entry+5pts at 1R |
+| Exit | Exit On Opposite Signal | true | flip out when signal reverses |
+| Exit | Max Trade Duration (bars) | 60 | time-stop; 0 disables |
+
+### Spreads
+- The bot **skips entries when spread > `Max Spread (points)`** — this is what makes M5 scalping viable on majors.
+- Typical caps: EURUSD 10–20 pts, GBPUSD 20–30 pts, USDJPY 15–25 pts, XAUUSD 350–500 pts (measure your broker's live spread first: it varies a lot).
+- Existing positions are still **trailed and managed** even when the spread filter blocks new entries.
+
+### Sessions (all UTC)
+- **London**: 07:00–16:00 — best for EURUSD/GBPUSD.
+- **New York**: 12:00–21:00 — overlaps London 12:00–16:00, strongest liquidity.
+- **Asia**: 23:00–08:00 — off by default; enable only for JPY/AUD pairs.
+- The 12:00–16:00 **London/NY overlap** is where this bot performs best; consider disabling Asia entirely.
+- **Friday close-out**: all positions force-closed at 20:30 UTC to avoid weekend gap risk.
+- Day switches let you skip e.g. Monday (weekend-gap chop) or NFP Fridays manually.
+
+## Verification workflow
+1. Backtest with **tick data** (cTrader "Tick data from server") — bar-based tests lie about the spread filter and trailing stop.
+2. Compare vs. the baseline bot on the same window; check profit factor (>1.3), max drawdown, and that profit isn't concentrated in one session.
+3. Run on **demo for 2–4 weeks** before live; start at 0.5% risk.
+
+## Risk notice
+Trading leveraged FX/metals involves substantial risk. Backtests are not indicative of future results. This bot is a starting framework — validate every parameter on your own broker's data.
