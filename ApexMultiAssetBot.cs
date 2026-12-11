@@ -68,7 +68,8 @@ namespace cAlgo.Robots
         {
             Donchian,
             Momentum,
-            Confluence
+            Confluence,
+            OrderBlockSMC
         }
 
         // ------------------------- Parameters -------------------------
@@ -150,6 +151,26 @@ namespace cAlgo.Robots
 
         [Parameter("Cooldown Bars After Exit (per symbol)", DefaultValue = 3, MinValue = 0, Group = "Quality Filters")]
         public int ExitCooldownBars { get; set; }
+
+        // ----- Order Block (SMC) engine -----
+
+        [Parameter("Min OB Quality Score (0-4)", DefaultValue = 3, MinValue = 0, MaxValue = 4, Group = "Order Block (SMC)")]
+        public int MinObScore { get; set; }
+
+        [Parameter("Impulse Min (x ATR)", DefaultValue = 1.5, MinValue = 0.5, Group = "Order Block (SMC)")]
+        public double ObImpulseAtrMult { get; set; }
+
+        [Parameter("Impulse Min Body % of Range", DefaultValue = 60.0, MinValue = 10, MaxValue = 95, Group = "Order Block (SMC)")]
+        public double ObImpulseBodyPercent { get; set; }
+
+        [Parameter("Max Zone Age (bars), 0 = off", DefaultValue = 60, MinValue = 0, Group = "Order Block (SMC)")]
+        public int ObMaxZoneAgeBars { get; set; }
+
+        [Parameter("CHoCH Swing Lookback (bars)", DefaultValue = 12, MinValue = 4, Group = "Order Block (SMC)")]
+        public int ObSwingLookback { get; set; }
+
+        [Parameter("SL Buffer Beyond Zone (x ATR)", DefaultValue = 0.5, MinValue = 0.0, Group = "Order Block (SMC)")]
+        public double ObSlBufferAtrMult { get; set; }
 
         // ----- Risk -----
 
@@ -295,8 +316,19 @@ namespace cAlgo.Robots
             public bool PartialDone;
         }
 
+        public class ObZone
+        {
+            public bool Bullish;
+            public double Top;
+            public double Bottom;
+            public int CreatedBar;
+            public bool Retested;
+        }
+
         private class SymbolCtx
         {
+            public readonly List<ObZone> ObZones = new List<ObZone>();
+
             public string Name;
             public string Bucket;
             public Symbol Sym;
@@ -534,24 +566,33 @@ namespace cAlgo.Robots
             }
 
             int signal = 0;
-            if (StrategyMode == ApexStrategy.Donchian || StrategyMode == ApexStrategy.Confluence)
+            double structuralSl = 0;
+            if (StrategyMode == ApexStrategy.OrderBlockSMC)
             {
-                signal = DonchianSignal(ctx, closed);
-                if (signal != 0 && StrategyMode == ApexStrategy.Confluence && !MomentumAgrees(ctx, closed, signal))
-                    signal = 0;
+                signal = ObSignal(ctx, closed, atr, out structuralSl);
+                if (signal == 0) return;
             }
-            if (signal == 0 && StrategyMode == ApexStrategy.Momentum)
-                signal = MomentumSignal(ctx, closed);
+            else
+            {
+                if (StrategyMode == ApexStrategy.Donchian || StrategyMode == ApexStrategy.Confluence)
+                {
+                    signal = DonchianSignal(ctx, closed);
+                    if (signal != 0 && StrategyMode == ApexStrategy.Confluence && !MomentumAgrees(ctx, closed, signal))
+                        signal = 0;
+                }
+                if (signal == 0 && StrategyMode == ApexStrategy.Momentum)
+                    signal = MomentumSignal(ctx, closed);
 
-            if (signal == 0) return;
+                if (signal == 0) return;
 
-            if (StrategyMode != ApexStrategy.Momentum && !QualityFiltersPass(ctx, closed, signal, atr))
-                return;
+                if (StrategyMode != ApexStrategy.Momentum && !QualityFiltersPass(ctx, closed, signal, atr))
+                    return;
+            }
 
             if (!HeatAllows(ctx, RiskPercent))
                 return;
 
-            OpenTrade(ctx, signal, atr);
+            OpenTrade(ctx, signal, atr, structuralSl);
         }
 
         private bool EntriesAllowedNow(SymbolCtx ctx)
@@ -732,14 +773,178 @@ namespace cAlgo.Robots
             return true;
         }
 
+        // ------------------------- Order Block (SMC) engine -------------------------
+        // B1-B2-B3 pattern from OrderBlockMax: B1 = counter-trend candle two bars
+        // ago, B3 = displacement candle that gaps above B1's high (bullish) —
+        // the gap is the FVG/imbalance. Zone = B1 candle range. Entry on CHoCH:
+        // after price retests the zone, a close beyond the most recent swing
+        // point confirms the change of character. SL is structural (beyond the
+        // zone), exits stay with the shared trailing engine.
+
+        private int ObSignal(SymbolCtx ctx, int closed, double atr, out double structuralSl)
+        {
+            structuralSl = 0;
+            UpdateObZones(ctx, closed);
+            DetectOrderBlock(ctx, closed, atr);
+
+            double close = ctx.Bars.ClosePrices[closed];
+            foreach (var zone in ctx.ObZones)
+            {
+                if (!zone.Retested) continue;
+
+                if (zone.Bullish)
+                {
+                    if (!BothDirections) continue;
+                    bool trendOk = !UseTrendFilter || close > ctx.TrendEma.Result.Last(1);
+                    double swing = ObSwingHigh(ctx, closed);
+                    if (trendOk && close > swing)
+                    {
+                        structuralSl = Math.Round(zone.Bottom - ObSlBufferAtrMult * atr, ctx.Sym.Digits);
+                        ctx.ObZones.Remove(zone);
+                        return 1;
+                    }
+                }
+                else
+                {
+                    if (!BothDirections) continue;
+                    bool trendOk = !UseTrendFilter || close < ctx.TrendEma.Result.Last(1);
+                    double swing = ObSwingLow(ctx, closed);
+                    if (trendOk && close < swing)
+                    {
+                        structuralSl = Math.Round(zone.Top + ObSlBufferAtrMult * atr, ctx.Sym.Digits);
+                        ctx.ObZones.Remove(zone);
+                        return -1;
+                    }
+                }
+            }
+            return 0;
+        }
+
+        private void UpdateObZones(SymbolCtx ctx, int closed)
+        {
+            for (int i = ctx.ObZones.Count - 1; i >= 0; i--)
+            {
+                var z = ctx.ObZones[i];
+
+                if (ObMaxZoneAgeBars > 0 && closed - z.CreatedBar > ObMaxZoneAgeBars)
+                {
+                    ctx.ObZones.RemoveAt(i);
+                    continue;
+                }
+
+                if (z.Bullish && ctx.Bars.ClosePrices[closed] < z.Bottom)
+                {
+                    ctx.ObZones.RemoveAt(i);
+                    continue;
+                }
+                if (!z.Bullish && ctx.Bars.ClosePrices[closed] > z.Top)
+                {
+                    ctx.ObZones.RemoveAt(i);
+                    continue;
+                }
+
+                if (!z.Retested)
+                {
+                    double low = ctx.Bars.LowPrices[closed];
+                    double high = ctx.Bars.HighPrices[closed];
+                    if (z.Bullish && low <= z.Top && low >= z.Bottom) z.Retested = true;
+                    if (!z.Bullish && high >= z.Bottom && high <= z.Top) z.Retested = true;
+                }
+            }
+        }
+
+        private void DetectOrderBlock(SymbolCtx ctx, int closed, double atr)
+        {
+            if (closed < 3 || atr <= 0) return;
+            if (ctx.ObZones.Count > 0) return;
+
+            var b = ctx.Bars;
+            int b1 = closed - 2;
+
+            bool bullOb = b.ClosePrices[b1] < b.OpenPrices[b1]
+                && b.ClosePrices[closed] > b.OpenPrices[closed]
+                && b.HighPrices[b1] < b.LowPrices[closed];
+            bool bearOb = b.ClosePrices[b1] > b.OpenPrices[b1]
+                && b.ClosePrices[closed] < b.OpenPrices[closed]
+                && b.LowPrices[b1] > b.HighPrices[closed];
+            if (!bullOb && !bearOb) return;
+
+            double impulseRange = b.HighPrices[closed] - b.LowPrices[closed];
+            if (impulseRange <= 0) return;
+            double impulseBodyPct = Math.Abs(b.ClosePrices[closed] - b.OpenPrices[closed]) / impulseRange * 100.0;
+
+            int score = 0;
+            double close = b.ClosePrices[closed];
+            if (UseTrendFilter)
+            {
+                if (bullOb && close > ctx.TrendEma.Result.Last(1)) score++;
+                if (bearOb && close < ctx.TrendEma.Result.Last(1)) score++;
+            }
+            else score++;
+            if (impulseRange >= ObImpulseAtrMult * atr) score++;
+            if (impulseBodyPct >= ObImpulseBodyPercent) score++;
+            if (DisplacementBeyondRange(ctx, closed, bullOb)) score++;
+
+            if (score < MinObScore) return;
+
+            ctx.ObZones.Add(new ObZone
+            {
+                Bullish = bullOb,
+                Top = b.HighPrices[b1],
+                Bottom = b.LowPrices[b1],
+                CreatedBar = closed,
+                Retested = false
+            });
+            Print("[{0}] OB zone {1} ({2}/4 stars): {3} - {4}",
+                ctx.Name, bullOb ? "bullish" : "bearish", score, b.LowPrices[b1], b.HighPrices[b1]);
+        }
+
+        private bool DisplacementBeyondRange(SymbolCtx ctx, int closed, bool bullish)
+        {
+            int start = Math.Max(0, closed - 20);
+            double highest = double.MinValue;
+            double lowest = double.MaxValue;
+            for (int i = start; i < closed; i++)
+            {
+                highest = Math.Max(highest, ctx.Bars.HighPrices[i]);
+                lowest = Math.Min(lowest, ctx.Bars.LowPrices[i]);
+            }
+            double close = ctx.Bars.ClosePrices[closed];
+            return bullish ? close > highest : close < lowest;
+        }
+
+        private double ObSwingHigh(SymbolCtx ctx, int closed)
+        {
+            var h = ctx.Bars.HighPrices;
+            for (int i = closed - 2; i >= closed - ObSwingLookback && i >= 2; i--)
+            {
+                if (h[i] > h[i - 1] && h[i] > h[i - 2] && h[i] > h[i + 1] && h[i] > h[i + 2])
+                    return h[i];
+            }
+            return double.MaxValue;
+        }
+
+        private double ObSwingLow(SymbolCtx ctx, int closed)
+        {
+            var l = ctx.Bars.LowPrices;
+            for (int i = closed - 2; i >= closed - ObSwingLookback && i >= 2; i--)
+            {
+                if (l[i] < l[i - 1] && l[i] < l[i - 2] && l[i] < l[i + 1] && l[i] < l[i + 2])
+                    return l[i];
+            }
+            return double.MinValue;
+        }
+
         // ------------------------- Trade execution -------------------------
 
-        private void OpenTrade(SymbolCtx ctx, int signal, double atr)
+        private void OpenTrade(SymbolCtx ctx, int signal, double atr, double structuralSl = 0)
         {
             bool isBuy = signal > 0;
             Symbol sym = ctx.Sym;
             double entry = isBuy ? sym.Ask : sym.Bid;
-            double sl = isBuy ? entry - SlAtrMult * atr : entry + SlAtrMult * atr;
+            double sl = structuralSl != 0
+                ? structuralSl
+                : (isBuy ? entry - SlAtrMult * atr : entry + SlAtrMult * atr);
             double riskPerUnit = Math.Abs(entry - sl);
             if (riskPerUnit <= 0) return;
 

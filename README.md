@@ -315,6 +315,34 @@ New on top of all of them:
 | `Donchian` | Close breaks the N-bar (default 40) high/low + EMA(200) trend filter + quality filters |
 | `Momentum` | Bull/bear candle + MACD line/signal cross (on closed bar) + EMA(20/50) state + H1 EMA(50) bias |
 | `Confluence` (default) | Donchian breakout AND momentum agreement (MACD side + volume ≥ 1.8× 20-bar average + body ≥ 55 % of range) |
+| `OrderBlockSMC` | B1-B2-B3 order block + FVG from OrderBlockMax, entry on CHoCH after zone retest — see below |
+
+## Order Block (SMC) mode
+
+Set `Strategy Mode = OrderBlockSMC` to trade the Smart Money Concepts engine ported
+from `OrderBlockMax.cs`:
+
+1. **Detection (B1-B2-B3 + FVG)** — exactly the pattern validated in OrderBlockMax:
+   B1 is a counter-trend candle, B3 a displacement candle that gaps beyond B1's
+   extreme (bullish: B3's low is above B1's high — that gap is the fair value
+   gap). The zone is B1's full candle range.
+2. **Quality score (0-4 stars)** — trend alignment (EMA200), impulse size
+   (≥ 1.5× ATR), displacement body (≥ 60 % of range), and displacement beyond the
+   20-bar range. Only zones with ≥ `Min OB Quality Score` (default 3) are kept.
+3. **Zone lifecycle** — one active zone per symbol; invalidated when price closes
+   through the far side or after `Max Zone Age` bars (default 60).
+4. **Entry (CHoCH)** — once price retests the zone, a close beyond the most recent
+   swing point (fractal within `CHoCH Swing Lookback`, default 12 bars) confirms
+   the change of character and fires the market order.
+5. **Structural SL** — beyond the zone ± `SL Buffer Beyond Zone` (default 0.5× ATR)
+   instead of the ATR multiple; sizing still uses the real SL distance.
+6. **Exits** — unchanged: shared chandelier trail, +2R tighten, basket guards.
+
+Differences vs the standalone `OrderBlockMax.cs`: single entry timeframe (no
+separate M5/M15 detection + M1 execution), no Fibonacci/liquidity-sweep stars,
+zones are not drawn, and risk/exits go through Apex's portfolio layer
+(heat caps, trailing engine, basket guards). Use OrderBlockMax directly if you
+want the full M1-triggered original on one symbol.
 
 ## Portfolio risk layer (defaults)
 
