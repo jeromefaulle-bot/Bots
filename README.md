@@ -129,7 +129,66 @@ contents of `VolumeTpoDeltaBot.cs` → Build → add to a 15m chart on demo → 
 - No news filter — pause the bot around high-impact releases.
 - Trading leveraged products carries substantial risk. Run on demo first and
   treat backtests as estimates, not guarantees.
+élargi, TP jamais touché) : l'attacher au même symbole que OrderBlockMax.
 
+---
+
+# OrderBlockMax — Order Blocks M5/M15 + CHoCH M1 (cTrader)
+
+cBot complet dans `OrderBlockMax.cs`. Détecte les order blocks B1-B2-B3 avec imbalance
+sur M5/M15, les qualifie par un score 5 étoiles (imbalance, Fibo 0.5, tendance EMA200 M5,
+virginité, sweep de liquidité), puis entre sur CHoCH M1 confirmé après retest de la zone.
+
+## Version proportionnelle + sortie suiveuse (mise à jour majeure)
+
+- **Dimensionnement au risque** : le volume est calculé depuis la distance du SL swing M1
+  (`risque % ÷ (SL pips × valeur du pip)`), plafonné à `Risque maximal par trade %`.
+  Fini les refus "risque swing > plafond" et les lots fixes : chaque trade risque le
+  même pourcentage. `Lot plancher` (0 = aucun) ne s'applique que s'il respecte le plafond.
+- **Sortie 100 % suiveuse, sans TP** : l'ordre part sans take profit. Le SL suiveur
+  s'arme dès que le net couvre spread + commissions, puis suit le meilleur prix avec un
+  gap fixe (`Distance suivi (pips)`, défaut **7**), planché au breakeven ; il ne fait que
+  se resserrer (pipeline de SL confirmé serveur). Si le prix revient à travers le niveau
+  suivi avec profit verrouillé, sortie au marché.
+- **Filtre sessions** : deux fenêtres UTC (défaut Londres 07:00–11:00, NY 13:30–16:30)
+  + blocage du rollover 21:55–22:15. Hors fenêtre, aucune entrée.
+- **Objectif journalier proportionnel** : `Objectif journalier % du solde` (défaut 1 %)
+  au lieu d'un montant fixe.
+- **Hygiène mémoire** : zones > 2 jours, signaux et historiques Fibo/EMA sont élagués
+  (état plus léger en run continu).
+
+Paramètres clés : `Risque maximal par trade %` (2.0), `Budget pertes par OB %` (2.0),
+`Distance suivi (pips)` (7.0), `Armer suivi des que net >= 0` (ON), fenêtres de session.
+
+## Symboles recommandés
+
+EURUSD en priorité (spread le plus serré vs SL M1), puis NAS100/US30 avec un gap de
+suivi élargi ; XAUUSD possible avec `Marge SL - multiplicateur spread` plus élevé.
+Éviter le crypto (gaps weekend vs SL swing M1). Valider sur tick data avant tout réel.
+
+## Migration
+
+L'état local sauvegardé (version 85) est incompatible avec cette version (86) : le bot
+affiche "Etat incompatible" au démarrage. Utiliser un nouveau `Identifiant unique`
+(ex. `OBMAX02`) ou supprimer le stockage local de l'instance avant de relancer.
+élargi, TP jamais touché) : l'attacher au même symbole que OrderBlockMax.
+
+## DonchianBreakoutBot v2 — filtres qualite, heat cap, suivi 2 etages, etat persiste
+
+Nouveautes (chacune desactivable individuellement) :
+
+| Parametre | Defaut | Role |
+|---|---|---|
+| `Max Heat Total % (own + OBMax)` | **3.0** | Refuse une nouvelle entree si le risque ouvert total (positions Donchian + OrderBlockMax, SL actuels vs entree) + le risque du nouveau trade depasse le plafond. Protège du risque cumulé sur le même symbole. |
+| `ATR Regime Min Percentile %` | **25** | Ignore les cassures quand l'ATR(20) est sous son 25e percentile des 100 dernieres barres (chop mort). 0 = off. |
+| `Expansion Bar Min (% ATR)` | **80** | Exige que la bougie signal ait une range >= 80 % de l'ATR (filtre les faux breakouts sur bougies etroites). 0 = off. |
+| `Max Entry Distance (x ATR)` | **1.0** | Refuse les entrees a plus de 1 ATR au-dela du canal (pas de chase). 0 = off. |
+| `Resserrer suivi a 2R (style OBMax)` | **ON** | Au-dela de +2R, le chandelier 3×ATR est remplace par un suivi a gap fixe (`Gap suivi serre (pips)`, defaut **7**), planché au breakeven, jamais elargi — meme mecanisme que le trailing d'OrderBlockMax. |
+| Etat persiste | — | Risque initial, meilleur prix, partial-done et halt pertes consecutives sont sauvegardes en LocalStorage : un redemarrage en cours de trade ne re-déclenche plus le partial et conserve le halt. |
+
+**Attention** : les defauts historiques (+16 % / +17 % net sur 1 an) ont ete valides SANS
+ces filtres. Revalider sur tick data 1 an avant tout reel ; pour reproduire l'ancien
+comportement : heat 0, percentile 0, expansion 0, distance 0, resserrer OFF.
 
 ---
 # ObmaxProBot (cTrader cBot, C#)
