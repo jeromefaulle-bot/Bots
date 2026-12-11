@@ -85,6 +85,7 @@ input double InpObImpulseBodyPct = 60.0;// Impulse min body % of range
 input int    InpObMaxZoneAgeBars = 60; // Max zone age (bars), 0 = off
 input int    InpObSwingLookback = 12;  // CHoCH swing lookback (bars)
 input double InpObSlBufferAtrMult = 0.5; // SL buffer beyond zone (x ATR)
+input ENUM_TIMEFRAMES InpObTriggerTf = PERIOD_M1; // OB trigger timeframe (CHoCH entry TF)
 
 input group "Risk"
 input double InpRiskPercent = 0.5;     // Risk % per trade
@@ -147,6 +148,7 @@ struct ApexSymbolCtx
     int      htfEmaHandle;
     datetime lastClosedBarTime;
     datetime cooldownUntil;
+    datetime lastTrigBarTime;
 };
 
 ApexSymbolCtx g_ctx[];
@@ -689,11 +691,13 @@ bool QualityFiltersPass(const ApexSymbolCtx &ctx, const int signal, const double
 // ago, B3 = displacement candle that gaps above B1's high (bullish) — the
 // gap is the FVG/imbalance. Zone = B1 candle range. Entry on CHoCH: after
 // price retests the zone, a close beyond the most recent swing point
-// confirms the change of character. SL is structural (beyond the zone).
+// on the trigger timeframe confirms the change of character. Zones are
+// detected on the entry timeframe; entries trigger on InpObTriggerTf.
+// SL is structural (beyond the zone).
 
-void ObUpdateZones(const int ctxIdx, const double atr)
+void ObUpdateZones(const int ctxIdx, const ENUM_TIMEFRAMES tf)
 {
-    datetime closedTime = iTime(g_ctx[ctxIdx].name, InpTimeframe, 1);
+    datetime closedTime = iTime(g_ctx[ctxIdx].name, tf, 1);
     for (int i = 0; i < MAX_OB_ZONES; i++)
     {
         if (!g_obActive[i] || g_obCtx[i] != ctxIdx) continue;
@@ -705,14 +709,14 @@ void ObUpdateZones(const int ctxIdx, const double atr)
             continue;
         }
 
-        double close = iClose(g_ctx[ctxIdx].name, InpTimeframe, 1);
+        double close = iClose(g_ctx[ctxIdx].name, tf, 1);
         if (g_obBull[i] && close < g_obBottom[i]) { g_obActive[i] = false; continue; }
         if (!g_obBull[i] && close > g_obTop[i]) { g_obActive[i] = false; continue; }
 
         if (!g_obRetested[i])
         {
-            double low = iLow(g_ctx[ctxIdx].name, InpTimeframe, 1);
-            double high = iHigh(g_ctx[ctxIdx].name, InpTimeframe, 1);
+            double low = iLow(g_ctx[ctxIdx].name, tf, 1);
+            double high = iHigh(g_ctx[ctxIdx].name, tf, 1);
             if (g_obBull[i] && low <= g_obTop[i] && low >= g_obBottom[i]) g_obRetested[i] = true;
             if (!g_obBull[i] && high >= g_obBottom[i] && high <= g_obTop[i]) g_obRetested[i] = true;
         }
@@ -778,10 +782,9 @@ void ObDetect(const int ctxIdx, const double atr)
     PrintFormat("[%s] OB zone %s (%d/4 stars): %.5f - %.5f", sym, bullOb ? "bullish" : "bearish", score, low1, high1);
 }
 
-double ObSwingHighMql(const int ctxIdx)
+double ObSwingHighMql(const int ctxIdx, const ENUM_TIMEFRAMES tf)
 {
     const string sym = g_ctx[ctxIdx].name;
-    const ENUM_TIMEFRAMES tf = InpTimeframe;
     for (int shift = 3; shift <= InpObSwingLookback; shift++)
     {
         double h = iHigh(sym, tf, shift);
@@ -792,10 +795,9 @@ double ObSwingHighMql(const int ctxIdx)
     return DBL_MAX;
 }
 
-double ObSwingLowMql(const int ctxIdx)
+double ObSwingLowMql(const int ctxIdx, const ENUM_TIMEFRAMES tf)
 {
     const string sym = g_ctx[ctxIdx].name;
-    const ENUM_TIMEFRAMES tf = InpTimeframe;
     for (int shift = 3; shift <= InpObSwingLookback; shift++)
     {
         double l = iLow(sym, tf, shift);
@@ -806,14 +808,11 @@ double ObSwingLowMql(const int ctxIdx)
     return -DBL_MAX;
 }
 
-int ObSignal(const int ctxIdx, const double atr, double &structuralSl)
+int ObCheckEntry(const int ctxIdx, const double atr, const ENUM_TIMEFRAMES tf, double &structuralSl)
 {
     structuralSl = 0;
-    ObUpdateZones(ctxIdx, atr);
-    ObDetect(ctxIdx, atr);
 
     const string sym = g_ctx[ctxIdx].name;
-    const ENUM_TIMEFRAMES tf = InpTimeframe;
     double close = iClose(sym, tf, 1);
 
     for (int i = 0; i < MAX_OB_ZONES; i++)
@@ -824,7 +823,7 @@ int ObSignal(const int ctxIdx, const double atr, double &structuralSl)
         {
             if (!InpBothDirections) continue;
             bool trendOk = !InpUseTrendFilter || close > ReadBuffer1(g_ctx[ctxIdx].trendEmaHandle, 0, 1);
-            if (trendOk && close > ObSwingHighMql(ctxIdx))
+            if (trendOk && close > ObSwingHighMql(ctxIdx, tf))
             {
                 structuralSl = NormalizeDouble(g_obBottom[i] - InpObSlBufferAtrMult * atr,
                                                (int)SymbolInfoInteger(sym, SYMBOL_DIGITS));
@@ -836,7 +835,7 @@ int ObSignal(const int ctxIdx, const double atr, double &structuralSl)
         {
             if (!InpBothDirections) continue;
             bool trendOk = !InpUseTrendFilter || close < ReadBuffer1(g_ctx[ctxIdx].trendEmaHandle, 0, 1);
-            if (trendOk && close < ObSwingLowMql(ctxIdx))
+            if (trendOk && close < ObSwingLowMql(ctxIdx, tf))
             {
                 structuralSl = NormalizeDouble(g_obTop[i] + InpObSlBufferAtrMult * atr,
                                                (int)SymbolInfoInteger(sym, SYMBOL_DIGITS));
@@ -1121,8 +1120,10 @@ void TryEnter(const ApexSymbolCtx &ctx, const double atr)
     double structuralSl = 0.0;
     if (InpStrategy == STRATEGY_ORDERBLOCK)
     {
-        signal = ObSignal(CtxIndex(ctx.name), atr, structuralSl);
-        if (signal == 0) return;
+        int ci = CtxIndex(ctx.name);
+        ObUpdateZones(ci, InpTimeframe);
+        ObDetect(ci, atr);
+        return;
     }
     else
     {
@@ -1160,6 +1161,43 @@ void ProcessSymbolBar(ApexSymbolCtx &ctx)
     TryEnter(ctx, atr);
 }
 
+void ProcessObTriggerBar(const int ctxIdx)
+{
+    const string sym = g_ctx[ctxIdx].name;
+    datetime cur = iTime(sym, InpObTriggerTf, 0);
+    if (cur == 0 || cur == g_ctx[ctxIdx].lastTrigBarTime) return;
+    g_ctx[ctxIdx].lastTrigBarTime = cur;
+
+    if (Bars(sym, InpObTriggerTf) < InpObSwingLookback + 5) return;
+    if (!EntriesAllowedNow(g_ctx[ctxIdx], TimeCurrent())) return;
+    if (TimeCurrent() < g_ctx[ctxIdx].cooldownUntil) return;
+    if (CountBotPositions(sym) >= InpMaxPositionsPerSymbol) return;
+    if (CountBotPositions() >= InpMaxPositionsTotal) return;
+
+    ObUpdateZones(ctxIdx, InpObTriggerTf);
+
+    double atr = AtrAt(g_ctx[ctxIdx]);
+    if (atr <= 0) return;
+
+    double bid = SymbolInfoDouble(sym, SYMBOL_BID);
+    double ask = SymbolInfoDouble(sym, SYMBOL_ASK);
+    double pipSize = PipSizeOf(sym);
+    if (pipSize <= 0) return;
+    double spreadAtrPct = 100.0 * ((ask - bid) / pipSize) / (atr / pipSize);
+    if (spreadAtrPct > InpMaxSpreadAtrPct)
+    {
+        PrintFormat("[Skip][%s] spread %.1f%% of ATR > cap %.0f%%", sym, spreadAtrPct, InpMaxSpreadAtrPct);
+        return;
+    }
+
+    double structuralSl = 0.0;
+    int signal = ObCheckEntry(ctxIdx, atr, InpObTriggerTf, structuralSl);
+    if (signal == 0) return;
+    if (!HeatAllows(g_ctx[ctxIdx], InpRiskPercent)) return;
+
+    OpenTrade(g_ctx[ctxIdx], signal, atr, structuralSl);
+}
+
 // ------------------------- Lifecycle -------------------------
 
 int OnInit()
@@ -1193,6 +1231,7 @@ int OnInit()
         ctx.bucket = ClassifyBucket(names[i]);
         ctx.lastClosedBarTime = 0;
         ctx.cooldownUntil = 0;
+        ctx.lastTrigBarTime = 0;
         ctx.atrHandle = iATR(names[i], InpTimeframe, InpAtrPeriod);
         ctx.trendEmaHandle = iMA(names[i], InpTimeframe, InpTrendEmaPeriod, 0, MODE_EMA, PRICE_CLOSE);
         ctx.emaFastHandle = iMA(names[i], InpTimeframe, InpEmaFast, 0, MODE_EMA, PRICE_CLOSE);
@@ -1257,6 +1296,8 @@ void RunEngine()
 
     for (int s = 0; s < g_symbolCount; s++)
     {
+        if (InpStrategy == STRATEGY_ORDERBLOCK)
+            ProcessObTriggerBar(s);
         if (TimeCurrent() < g_ctx[s].cooldownUntil) continue;
         ProcessSymbolBar(g_ctx[s]);
     }

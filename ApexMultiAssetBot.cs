@@ -154,6 +154,9 @@ namespace cAlgo.Robots
 
         // ----- Order Block (SMC) engine -----
 
+        [Parameter("OB Trigger Timeframe", DefaultValue = "Minute1", Group = "Order Block (SMC)")]
+        public TimeFrame ObTriggerTimeframe { get; set; }
+
         [Parameter("Min OB Quality Score (0-4)", DefaultValue = 3, MinValue = 0, MaxValue = 4, Group = "Order Block (SMC)")]
         public int MinObScore { get; set; }
 
@@ -321,7 +324,7 @@ namespace cAlgo.Robots
             public bool Bullish;
             public double Top;
             public double Bottom;
-            public int CreatedBar;
+            public DateTime CreatedTime;
             public bool Retested;
         }
 
@@ -341,7 +344,9 @@ namespace cAlgo.Robots
             public Bars HtfBars;
             public ExponentialMovingAverage HtfEma;
             public DateTime LastClosedBarTime = DateTime.MinValue;
+            public DateTime LastTrigBarTime = DateTime.MinValue;
             public DateTime CooldownUntil = DateTime.MinValue;
+            public Bars TrigBars;
         }
 
         private readonly List<SymbolCtx> _contexts = new List<SymbolCtx>();
@@ -449,6 +454,13 @@ namespace cAlgo.Robots
                 {
                     ctx.HtfBars = MarketData.GetBars(HtfBiasTimeframe, name);
                     ctx.HtfEma = Indicators.ExponentialMovingAverage(ctx.HtfBars.ClosePrices, HtfEmaPeriod);
+                }
+
+                if (StrategyMode == ApexStrategy.OrderBlockSMC)
+                {
+                    ctx.TrigBars = MarketData.GetBars(ObTriggerTimeframe, name);
+                    var capturedTrig = ctx;
+                    ctx.TrigBars.BarOpened += args => ProcessObTrigger(capturedTrig);
                 }
 
                 var captured = ctx;
@@ -569,8 +581,9 @@ namespace cAlgo.Robots
             double structuralSl = 0;
             if (StrategyMode == ApexStrategy.OrderBlockSMC)
             {
-                signal = ObSignal(ctx, closed, atr, out structuralSl);
-                if (signal == 0) return;
+                UpdateObZones(ctx, closed, ctx.Bars);
+                DetectOrderBlock(ctx, closed, atr);
+                return;
             }
             else
             {
@@ -774,20 +787,60 @@ namespace cAlgo.Robots
         }
 
         // ------------------------- Order Block (SMC) engine -------------------------
-        // B1-B2-B3 pattern from OrderBlockMax: B1 = counter-trend candle two bars
-        // ago, B3 = displacement candle that gaps above B1's high (bullish) —
-        // the gap is the FVG/imbalance. Zone = B1 candle range. Entry on CHoCH:
-        // after price retests the zone, a close beyond the most recent swing
-        // point confirms the change of character. SL is structural (beyond the
-        // zone), exits stay with the shared trailing engine.
+        // Two-timeframe port of OrderBlockMax: zones (B1-B2-B3 + FVG) are
+        // detected on the entry timeframe; the CHoCH trigger fires on the
+        // faster OB trigger timeframe (default M1) as soon as price retests
+        // the zone and closes beyond the most recent trigger-TF swing point.
+        // SL is structural (beyond the zone); exits stay with the shared
+        // trailing engine.
 
-        private int ObSignal(SymbolCtx ctx, int closed, double atr, out double structuralSl)
+        private void ProcessObTrigger(SymbolCtx ctx)
+        {
+            if (StrategyMode != ApexStrategy.OrderBlockSMC || ctx.TrigBars == null) return;
+
+            int closed = ctx.TrigBars.Count - 2;
+            if (closed < ObSwingLookback + 5) return;
+
+            var closedTime = ctx.TrigBars.OpenTimes[closed];
+            if (closedTime == ctx.LastTrigBarTime) return;
+            ctx.LastTrigBarTime = closedTime;
+
+            UpdateObZones(ctx, closed, ctx.TrigBars);
+
+            TryEnterOb(ctx, closed);
+        }
+
+        private void TryEnterOb(SymbolCtx ctx, int closed)
+        {
+            if (!EntriesAllowedNow(ctx))
+                return;
+
+            if (BotPositions(ctx.Name).Count >= MaxPositionsPerSymbol) return;
+            if (BotPositions().Count >= MaxPositionsTotal) return;
+            if (Server.Time < ctx.CooldownUntil) return;
+
+            double atr = ctx.Atr.Result.Last(1);
+            if (atr <= 0) return;
+
+            double spreadPips = (ctx.Sym.Ask - ctx.Sym.Bid) / ctx.Sym.PipSize;
+            double spreadAtrPct = 100.0 * spreadPips / (atr / ctx.Sym.PipSize);
+            if (spreadAtrPct > MaxSpreadAtrPercent) return;
+
+            double structuralSl;
+            int signal = ObCheckEntry(ctx, closed, atr, ctx.TrigBars, out structuralSl);
+            if (signal == 0) return;
+
+            if (!HeatAllows(ctx, RiskPercent))
+                return;
+
+            OpenTrade(ctx, signal, atr, structuralSl);
+        }
+
+        private int ObCheckEntry(SymbolCtx ctx, int closed, double atr, Bars bars, out double structuralSl)
         {
             structuralSl = 0;
-            UpdateObZones(ctx, closed);
-            DetectOrderBlock(ctx, closed, atr);
+            double close = bars.ClosePrices[closed];
 
-            double close = ctx.Bars.ClosePrices[closed];
             foreach (var zone in ctx.ObZones)
             {
                 if (!zone.Retested) continue;
@@ -796,7 +849,7 @@ namespace cAlgo.Robots
                 {
                     if (!BothDirections) continue;
                     bool trendOk = !UseTrendFilter || close > ctx.TrendEma.Result.Last(1);
-                    double swing = ObSwingHigh(ctx, closed);
+                    double swing = ObSwingHigh(bars, closed);
                     if (trendOk && close > swing)
                     {
                         structuralSl = Math.Round(zone.Bottom - ObSlBufferAtrMult * atr, ctx.Sym.Digits);
@@ -808,7 +861,7 @@ namespace cAlgo.Robots
                 {
                     if (!BothDirections) continue;
                     bool trendOk = !UseTrendFilter || close < ctx.TrendEma.Result.Last(1);
-                    double swing = ObSwingLow(ctx, closed);
+                    double swing = ObSwingLow(bars, closed);
                     if (trendOk && close < swing)
                     {
                         structuralSl = Math.Round(zone.Top + ObSlBufferAtrMult * atr, ctx.Sym.Digits);
@@ -820,24 +873,29 @@ namespace cAlgo.Robots
             return 0;
         }
 
-        private void UpdateObZones(SymbolCtx ctx, int closed)
+        private void UpdateObZones(SymbolCtx ctx, int closed, Bars bars)
         {
+            double zoneTfMinutes = ctx.Bars.Count > 2
+                ? (ctx.Bars.OpenTimes.Last(1) - ctx.Bars.OpenTimes.Last(2)).TotalMinutes
+                : 0.0;
+
             for (int i = ctx.ObZones.Count - 1; i >= 0; i--)
             {
                 var z = ctx.ObZones[i];
 
-                if (ObMaxZoneAgeBars > 0 && closed - z.CreatedBar > ObMaxZoneAgeBars)
+                if (ObMaxZoneAgeBars > 0 && zoneTfMinutes > 0
+                    && (bars.OpenTimes[closed] - z.CreatedTime).TotalMinutes > ObMaxZoneAgeBars * zoneTfMinutes)
                 {
                     ctx.ObZones.RemoveAt(i);
                     continue;
                 }
 
-                if (z.Bullish && ctx.Bars.ClosePrices[closed] < z.Bottom)
+                if (z.Bullish && bars.ClosePrices[closed] < z.Bottom)
                 {
                     ctx.ObZones.RemoveAt(i);
                     continue;
                 }
-                if (!z.Bullish && ctx.Bars.ClosePrices[closed] > z.Top)
+                if (!z.Bullish && bars.ClosePrices[closed] > z.Top)
                 {
                     ctx.ObZones.RemoveAt(i);
                     continue;
@@ -845,8 +903,8 @@ namespace cAlgo.Robots
 
                 if (!z.Retested)
                 {
-                    double low = ctx.Bars.LowPrices[closed];
-                    double high = ctx.Bars.HighPrices[closed];
+                    double low = bars.LowPrices[closed];
+                    double high = bars.HighPrices[closed];
                     if (z.Bullish && low <= z.Top && low >= z.Bottom) z.Retested = true;
                     if (!z.Bullish && high >= z.Bottom && high <= z.Top) z.Retested = true;
                 }
@@ -892,7 +950,7 @@ namespace cAlgo.Robots
                 Bullish = bullOb,
                 Top = b.HighPrices[b1],
                 Bottom = b.LowPrices[b1],
-                CreatedBar = closed,
+                CreatedTime = b.OpenTimes[closed],
                 Retested = false
             });
             Print("[{0}] OB zone {1} ({2}/4 stars): {3} - {4}",
@@ -913,9 +971,9 @@ namespace cAlgo.Robots
             return bullish ? close > highest : close < lowest;
         }
 
-        private double ObSwingHigh(SymbolCtx ctx, int closed)
+        private double ObSwingHigh(Bars bars, int closed)
         {
-            var h = ctx.Bars.HighPrices;
+            var h = bars.HighPrices;
             for (int i = closed - 2; i >= closed - ObSwingLookback && i >= 2; i--)
             {
                 if (h[i] > h[i - 1] && h[i] > h[i - 2] && h[i] > h[i + 1] && h[i] > h[i + 2])
@@ -924,9 +982,9 @@ namespace cAlgo.Robots
             return double.MaxValue;
         }
 
-        private double ObSwingLow(SymbolCtx ctx, int closed)
+        private double ObSwingLow(Bars bars, int closed)
         {
-            var l = ctx.Bars.LowPrices;
+            var l = bars.LowPrices;
             for (int i = closed - 2; i >= closed - ObSwingLookback && i >= 2; i--)
             {
                 if (l[i] < l[i - 1] && l[i] < l[i - 2] && l[i] < l[i + 1] && l[i] < l[i + 2])

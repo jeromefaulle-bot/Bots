@@ -315,7 +315,7 @@ New on top of all of them:
 | `Donchian` | Close breaks the N-bar (default 40) high/low + EMA(200) trend filter + quality filters |
 | `Momentum` | Bull/bear candle + MACD line/signal cross (on closed bar) + EMA(20/50) state + H1 EMA(50) bias |
 | `Confluence` (default) | Donchian breakout AND momentum agreement (MACD side + volume ≥ 1.8× 20-bar average + body ≥ 55 % of range) |
-| `OrderBlockSMC` | B1-B2-B3 order block + FVG from OrderBlockMax, entry on CHoCH after zone retest — see below |
+| `OrderBlockSMC` | B1-B2-B3 order block + FVG from OrderBlockMax: zones on the entry timeframe, CHoCH entry on a separate trigger timeframe — see below |
 
 ## Order Block (SMC) mode
 
@@ -331,18 +331,23 @@ from `OrderBlockMax.cs`:
    20-bar range. Only zones with ≥ `Min OB Quality Score` (default 3) are kept.
 3. **Zone lifecycle** — one active zone per symbol; invalidated when price closes
    through the far side or after `Max Zone Age` bars (default 60).
-4. **Entry (CHoCH)** — once price retests the zone, a close beyond the most recent
-   swing point (fractal within `CHoCH Swing Lookback`, default 12 bars) confirms
-   the change of character and fires the market order.
+4. **Entry (CHoCH, on the trigger timeframe)** — like OrderBlockMax, the engine is
+   two-timeframe: zones are detected on the chart/entry timeframe, while entries
+   evaluate on `OB Trigger Timeframe` (default M1). On each new trigger-TF bar,
+   the engine checks whether price has retested the zone and whether the
+   trigger-TF close is beyond the most recent swing point (fractal within
+   `CHoCH Swing Lookback`, default 12 bars) — that close confirms the change of
+   character and fires the market order.
 5. **Structural SL** — beyond the zone ± `SL Buffer Beyond Zone` (default 0.5× ATR)
    instead of the ATR multiple; sizing still uses the real SL distance.
 6. **Exits** — unchanged: shared chandelier trail, +2R tighten, basket guards.
 
-Differences vs the standalone `OrderBlockMax.cs`: single entry timeframe (no
-separate M5/M15 detection + M1 execution), no Fibonacci/liquidity-sweep stars,
-zones are not drawn, and risk/exits go through Apex's portfolio layer
+Like OrderBlockMax, the SMC engine runs on two timeframes (zones on the entry
+timeframe, e.g. M15, and the CHoCH trigger on `OB Trigger Timeframe`, e.g. M1).
+Differences vs the standalone `OrderBlockMax.cs`: no Fibonacci/liquidity-sweep
+stars, zones are not drawn, and risk/exits go through Apex's portfolio layer
 (heat caps, trailing engine, basket guards). Use OrderBlockMax directly if you
-want the full M1-triggered original on one symbol.
+want the drawings and Fibonacci extras on one symbol.
 
 ## Portfolio risk layer (defaults)
 
