@@ -605,8 +605,8 @@ namespace cAlgo.Robots
                     continue;
                 }
 
-                // SL only, never widened, TP untouched (OrderBlockMax keeps
-                // managing its own BE/paliers and requires its TP intact)
+                // SL only, never widened, TP untouched (OrderBlockMax v86 runs
+                // without TP and tightens its own trailing SL; both only improve)
                 var modify = ModifyPosition(pos, trail, pos.TakeProfit, ProtectionType.Absolute);
                 if (modify.IsSuccessful)
                     Print("OBMax trailing SL #{0} -> {1}", pos.Id, trail);

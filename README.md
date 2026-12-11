@@ -129,7 +129,48 @@ contents of `VolumeTpoDeltaBot.cs` → Build → add to a 15m chart on demo → 
 - No news filter — pause the bot around high-impact releases.
 - Trading leveraged products carries substantial risk. Run on demo first and
   treat backtests as estimates, not guarantees.
+élargi, TP jamais touché) : l'attacher au même symbole que OrderBlockMax.
 
+---
+
+# OrderBlockMax — Order Blocks M5/M15 + CHoCH M1 (cTrader)
+
+cBot complet dans `OrderBlockMax.cs`. Détecte les order blocks B1-B2-B3 avec imbalance
+sur M5/M15, les qualifie par un score 5 étoiles (imbalance, Fibo 0.5, tendance EMA200 M5,
+virginité, sweep de liquidité), puis entre sur CHoCH M1 confirmé après retest de la zone.
+
+## Version proportionnelle + sortie suiveuse (mise à jour majeure)
+
+- **Dimensionnement au risque** : le volume est calculé depuis la distance du SL swing M1
+  (`risque % ÷ (SL pips × valeur du pip)`), plafonné à `Risque maximal par trade %`.
+  Fini les refus "risque swing > plafond" et les lots fixes : chaque trade risque le
+  même pourcentage. `Lot plancher` (0 = aucun) ne s'applique que s'il respecte le plafond.
+- **Sortie 100 % suiveuse, sans TP** : l'ordre part sans take profit. Le SL suiveur
+  s'arme dès que le net couvre spread + commissions, puis suit le meilleur prix avec un
+  gap fixe (`Distance suivi (pips)`, défaut **7**), planché au breakeven ; il ne fait que
+  se resserrer (pipeline de SL confirmé serveur). Si le prix revient à travers le niveau
+  suivi avec profit verrouillé, sortie au marché.
+- **Filtre sessions** : deux fenêtres UTC (défaut Londres 07:00–11:00, NY 13:30–16:30)
+  + blocage du rollover 21:55–22:15. Hors fenêtre, aucune entrée.
+- **Objectif journalier proportionnel** : `Objectif journalier % du solde` (défaut 1 %)
+  au lieu d'un montant fixe.
+- **Hygiène mémoire** : zones > 2 jours, signaux et historiques Fibo/EMA sont élagués
+  (état plus léger en run continu).
+
+Paramètres clés : `Risque maximal par trade %` (2.0), `Budget pertes par OB %` (2.0),
+`Distance suivi (pips)` (7.0), `Armer suivi des que net >= 0` (ON), fenêtres de session.
+
+## Symboles recommandés
+
+EURUSD en priorité (spread le plus serré vs SL M1), puis NAS100/US30 avec un gap de
+suivi élargi ; XAUUSD possible avec `Marge SL - multiplicateur spread` plus élevé.
+Éviter le crypto (gaps weekend vs SL swing M1). Valider sur tick data avant tout réel.
+
+## Migration
+
+L'état local sauvegardé (version 85) est incompatible avec cette version (86) : le bot
+affiche "Etat incompatible" au démarrage. Utiliser un nouveau `Identifiant unique`
+(ex. `OBMAX02`) ou supprimer le stockage local de l'instance avant de relancer.
 élargi, TP jamais touché) : l'attacher au même symbole que OrderBlockMax.
 
 ## DonchianBreakoutBot v2 — filtres qualite, heat cap, suivi 2 etages, etat persiste
