@@ -82,6 +82,56 @@ sur BTC chez Pepperstone), cooldown 3 bougies après chaque sortie.
 
 Le bot gère aussi les positions OrderBlockMax (trailing chandelier serveur, SL jamais
 élargi, TP jamais touché) : l'attacher au même symbole que OrderBlockMax.
+
+---
+
+# VolumeTpoDeltaBot — Volume Profile + TPO + Delta (cTrader)
+
+Complete cTrader Automate cBot in `VolumeTpoDeltaBot.cs`. No external dependencies,
+standard cAlgo API only. Works on any symbol with tick volume; run on a 15m chart.
+
+## Strategy summary
+
+| Component | Rule |
+|---|---|
+| Volume profile | Per-session (calendar day) tick-volume profile on a fixed pip-size price grid; POC + Value Area (70%) by standard expansion |
+| TPO profile | 30-minute TPO periods counting the price range touched; TPO POC drawn on chart |
+| Delta | Upticks − downticks per bar from live tick direction (candle-strength fallback on bar data); breakout bar delta must exceed `Min Delta vs Average` × session average |
+| Entry | Previous close inside Value Area, close beyond VAH/VAL + buffer |
+| Stop loss | By mode: POC, opposite Value Area edge, or ATR × multiplier |
+| Take profit | Close 50% at 1R and move SL to breakeven (+2 pip buffer); remainder targets 2.5R |
+| Position size | Risk-based: default 0.7% of equity per trade |
+| Kill switches | Max 2 trades/day, stop after 2 consecutive losses, 2% daily loss limit, max spread filter |
+| Chart | Draws POC (orange), VAH/VAL (blue), TPO POC (gold) each bar |
+
+## Install
+
+Same as the other bots: cTrader Desktop → Automate → New cBot → paste the full
+contents of `VolumeTpoDeltaBot.cs` → Build → add to a 15m chart on demo → Play.
+
+## Recommended settings to optimize
+
+- `Min Delta vs Average (x)`: 1.0–1.5 (higher = fewer, stronger breakouts)
+- `Breakout Buffer (Pips)`: 0.5–3.0
+- `Stop Mode`: test POC vs ATR (POC gives wider stops in trends)
+- `Profile Bin Size (Pips)`: scale to the symbol's volatility (2 for FX majors, larger for XAU/BTC)
+- `Value Area %`: 65–80
+
+## Important notes
+
+- Delta is exact only with **tick data** backtesting (cTrader: Backtesting →
+  Tick data from server) or on live/demo feeds. On bar data the bot falls back
+  to a candle-strength estimate, which is a much weaker signal.
+- The profile builds per calendar day (UTC) and restarts at midnight; early
+  signals wait for `Warm-up Bars` closed candles in the new session.
+- Same in-memory TP1 caveat as the other bots: after a mid-trade restart the
+  first partial may fire once more for positions opened before the restart.
+- No news filter — pause the bot around high-impact releases.
+- Trading leveraged products carries substantial risk. Run on demo first and
+  treat backtests as estimates, not guarantees.
+
+
+---
 # ObmaxProBot (cTrader cBot, C#)
 
 An improved momentum bot for **FX majors** and **Gold (XAUUSD)** on **M5–M15**.
