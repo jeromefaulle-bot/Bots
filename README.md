@@ -265,3 +265,118 @@ Baseline being improved: `SMA(50) + fast MACD cross + big volume candle` trigger
 
 ## Risk notice
 Trading leveraged FX/metals involves substantial risk. Backtests are not indicative of future results. This bot is a starting framework — validate every parameter on your own broker's data.
+
+---
+
+# ApexMultiAssetBot — multi-asset, multi-symbol portfolio engine (cTrader + MT5)
+
+The flagship bot of this repo: **one instance trades a whole portfolio** — FX, metals,
+indices, crypto, commodities — by fusing the validated mechanics of the single-symbol
+bots into a single engine with a portfolio-level risk layer. Two platform versions
+ship side by side with identical logic and defaults:
+
+| File | Platform |
+|---|---|
+| `ApexMultiAssetBot.cs` | cTrader Automate (cBot) |
+| `ApexMultiAssetBot.mq5` | MetaTrader 5 (Expert Advisor) |
+
+## What it combines
+
+| Mechanic | Source |
+|---|---|
+| Close-based N-bar Donchian breakout, EMA(200) trend filter | DonchianBreakoutBot |
+| MACD cross + EMA cross state + HTF EMA bias + tick-volume spike + body-quality candle | ObmaxProBot |
+| ATR regime percentile, expansion-bar, max-chase quality filters | DonchianBreakoutBot v2 |
+| ATR chandelier trail + OBMax-style fixed-gap tighten at +2R (floored at BE) | DonchianBreakoutBot v2 / OrderBlockMax |
+| Session windows (London/NY/Asia), day switches, Friday close-out | ObmaxProBot |
+| Portfolio heat cap + persisted state (partial-done, best move, halt) | DonchianBreakoutBot v2 |
+| Trailing-only exits (no TP) | OrderBlockMax |
+| Equity-spike capture (basket profit lock) | OrderBlockSpike |
+
+New on top of all of them:
+
+- **Three strategy modes**: `Donchian`, `Momentum`, or `Confluence` (default: a
+  breakout only fires when momentum agrees — MACD side, volume spike, body quality).
+- **Correlation bucket heat caps**: positions are classified into
+  Metals / FX / Indices / Crypto / Commodities buckets and capped separately, so
+  you never stack 4 correlated USD-long trades.
+- **Equity trailing drawdown stop**: flattens everything and halts for the day if
+  equity drops X % below its persisted running peak.
+- **Rollover blackout** (21:55–22:15 UTC) — no entries during spread blowout.
+- **Max positions total / per symbol**, basket-wide consecutive-loss halt,
+  optional flatten-all on the daily loss limit.
+- **ATR-% spread cap** that works identically on gold, FX, BTC and indices
+  (fixed-pip caps don't transfer across assets).
+
+## Strategy modes
+
+| Mode | Entry rule |
+|---|---|
+| `Donchian` | Close breaks the N-bar (default 40) high/low + EMA(200) trend filter + quality filters |
+| `Momentum` | Bull/bear candle + MACD line/signal cross (on closed bar) + EMA(20/50) state + H1 EMA(50) bias |
+| `Confluence` (default) | Donchian breakout AND momentum agreement (MACD side + volume ≥ 1.8× 20-bar average + body ≥ 55 % of range) |
+
+## Portfolio risk layer (defaults)
+
+- Risk % per trade: **0.5** (sized from the actual SL distance, per-symbol pip value)
+- SL: **3.0 × ATR(20)** — no take profit, exits are trailing-based
+- Portfolio heat cap: **4 %** of equity (sum of SL-based risk of all open bot positions)
+- Bucket heat cap: **3 %** per correlation bucket
+- Daily loss limit: **2 %** (flattens basket, blocks entries until next UTC day)
+- Max consecutive losses: **6** (basket-wide, halts for the day)
+- Equity trailing stop: **6 %** below persisted peak equity
+- Basket profit lock: **2 %** of day-start balance (closes everything on the spike)
+- Max spread: **25 % of ATR** per symbol
+
+## Exits
+
+ATR chandelier trail (3× ATR, server-side SL, never widened) → once the position
+reaches **+2R** the trail switches to an OBMax-style fixed gap (7 pips) floored at
+breakeven and only tightens. Optional: BE move at 1R, partial close at 1R,
+opposite M-bar (10) channel exit, max trade duration, Friday 20:30 UTC close-out.
+
+## Install — cTrader
+
+1. cTrader Desktop → **Automate** → **New cBot** → paste the full contents of
+   `ApexMultiAssetBot.cs` → **Build** (0 errors on cTrader 4.x/5.x).
+2. Add it to **one** chart of any traded symbol (15m recommended). The bot
+   subscribes to every symbol in the `Symbols` list itself via `MarketData.GetBars`.
+3. Check the log: every symbol prints `Watching <symbol> [<bucket>]`. Symbols your
+   broker names differently are skipped with a warning — fix the list to match
+   (e.g. Pepperstone: `XAUUSD,EURUSD,GBPUSD,USDJPY,BTCUSD,NAS100`).
+4. Backtest on **tick data** with multiple symbols enabled before any live use.
+
+## Install — MetaTrader 5
+
+1. MT5 → **File → Open Data Folder → MQL5/Experts** → copy `ApexMultiAssetBot.mq5`
+   there, then compile in MetaEditor (0 errors).
+2. Attach to **one** chart (15m recommended), enable **Algo Trading**.
+3. The EA auto-enables every symbol in the list in Market Watch and creates its own
+   indicator handles per symbol. Identify its trades by **magic number** (default 329655).
+4. State (equity peak, per-position best move, partial-done) persists in terminal
+   Global Variables, so a restart keeps the drawdown anchor and trailing state.
+5. Backtest with **Every tick based on real ticks**; MT5 supports the multi-symbol
+   portfolio natively in the strategy tester.
+
+## Recommended starting portfolio
+
+| Bucket | Symbols | Notes |
+|---|---|---|
+| Metals | XAUUSD | 15m defaults as validated in DonchianBreakoutBot |
+| FX majors | EURUSD, GBPUSD, USDJPY | Confluence mode filters chop well |
+| Crypto | BTCUSD | 24/7 — ignores session windows by default |
+| Indices | NAS100 | Rollover blackout and Friday close protect against gaps |
+
+Suggested conservative profile: risk 0.3–0.5 %, heat cap 3–4 %, daily loss 1.5–2 %,
+equity stop 5–6 %. Re-optimize per symbol on tick data before live use.
+
+## Important notes
+
+- Trading leveraged products across multiple asset classes carries substantial
+  risk. Run on **demo for at least a month**; treat backtests as estimates.
+- The portfolio caps are only as good as the symbol list — keep it small
+  (4–8 symbols) and diversified across buckets.
+- Same in-memory caveats as the other bots: after a mid-trade restart the first
+  partial may fire once more for positions opened before the restart (MT5
+  persists partial-done in Global Variables; cTrader persists in LocalStorage).
+- No news filter — pause the bot around FOMC, NFP and CPI.
