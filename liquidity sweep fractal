@@ -1,0 +1,390 @@
+using System;
+using System.Linq;
+using cAlgo.API;
+using cAlgo.API.Indicators;
+using cAlgo.API.Internals;
+
+namespace cAlgo.Robots
+{
+    [Robot(TimeZone = TimeZones.UTC, AccessRights = AccessRights.None)]
+    public class GoldLiquiditySweepTrail : Robot
+    {
+        // =========================================================
+        // 1. ENTRY — LIQUIDITY SWEEP
+        // =========================================================
+        [Parameter("Fractal Bars Each Side", Group = "1. Entry", DefaultValue = 2, MinValue = 1, MaxValue = 5)]
+        public int FractalBarsEachSide { get; set; }
+
+        [Parameter("Scan Lookback (bars)", Group = "1. Entry", DefaultValue = 200, MinValue = 50)]
+        public int ScanLookback { get; set; }
+
+        [Parameter("Min Sweep Wick (pips)", Group = "1. Entry", DefaultValue = 0.5, MinValue = 0.0)]
+        public double MinSweepWickPips { get; set; }
+
+        [Parameter("HTF Trend TimeFrame", Group = "1. Entry", DefaultValue = "Hour4")]
+        public TimeFrame HtfTrendTimeFrame { get; set; }
+
+        [Parameter("HTF EMA Period", Group = "1. Entry", DefaultValue = 200, MinValue = 20)]
+        public int HtfEmaPeriod { get; set; }
+
+        // =========================================================
+        // 2. RISK
+        // =========================================================
+        [Parameter("Risk Per Trade (%)", Group = "2. Risk", DefaultValue = 0.5, MinValue = 0.05, MaxValue = 5.0, Step = 0.05)]
+        public double RiskPercent { get; set; }
+
+        [Parameter("Min Stop (ATR Multiplier)", Group = "2. Risk", DefaultValue = 1.0, MinValue = 0.3)]
+        public double MinStopAtrMultiplier { get; set; }
+
+        [Parameter("Stop Buffer Beyond Wick (pips)", Group = "2. Risk", DefaultValue = 2.0, MinValue = 0.0)]
+        public double StopBufferPips { get; set; }
+
+        [Parameter("Max Daily Loss (%)", Group = "2. Risk", DefaultValue = 3.0, MinValue = 0.5)]
+        public double MaxDailyLossPercent { get; set; }
+
+        [Parameter("Max Total Equity DD (%)", Group = "2. Risk", DefaultValue = 20.0, MinValue = 5.0)]
+        public double MaxTotalEquityDrawdownPercent { get; set; }
+
+        // =========================================================
+        // 3. EXITS — BREAKEVEN + ATR TRAILING (no TP)
+        // =========================================================
+        [Parameter("ATR Period", Group = "3. Exits", DefaultValue = 14, MinValue = 5)]
+        public int AtrPeriod { get; set; }
+
+        [Parameter("BE Trigger (ATR Multiplier)", Group = "3. Exits", DefaultValue = 1.0, MinValue = 0.2)]
+        public double BreakevenTriggerAtrMultiplier { get; set; }
+
+        [Parameter("BE Buffer (pips)", Group = "3. Exits", DefaultValue = 1.5, MinValue = 0.0)]
+        public double BreakevenBufferPips { get; set; }
+
+        [Parameter("Trail Distance (ATR Multiplier)", Group = "3. Exits", DefaultValue = 1.5, MinValue = 0.3)]
+        public double TrailingAtrMultiplier { get; set; }
+
+        // =========================================================
+        // 4. PEPPERSTONE RAZOR COSTS
+        // =========================================================
+        [Parameter("Max Spread (pips)", Group = "4. Razor Costs", DefaultValue = 2.0, MinValue = 0.1)]
+        public double MaxSpreadPips { get; set; }
+
+        [Parameter("Commission Coverage (pips)", Group = "4. Razor Costs", DefaultValue = 1.0, MinValue = 0.0)]
+        public double CommissionCoveragePips { get; set; }
+
+        // =========================================================
+        // 5. DIAGNOSTICS
+        // =========================================================
+        [Parameter("Verbose Logging", Group = "5. Diagnostics", DefaultValue = false)]
+        public bool VerboseLogging { get; set; }
+
+        // =========================================================
+        // STATE
+        // =========================================================
+        private AverageTrueRange _atr;
+        private ExponentialMovingAverage _htfEma;
+        private Bars _htfBars;
+        private string _label;
+
+        private double _lastFractalHigh = double.NaN;
+        private double _lastFractalLow = double.NaN;
+
+        private DateTime _currentDay;
+        private double _dayStartEquity;
+        private double _accountHigh;
+        private bool _dailyGuardTripped;
+        private bool _globalGuardTripped;
+
+        // =========================================================
+        // LIFECYCLE
+        // =========================================================
+        protected override void OnStart()
+        {
+            _label = "GoldSweep_" + SymbolName;
+
+            if (!SymbolName.ToUpper().Contains("XAU"))
+                Print($"[{_label}] WARNING — designed for XAUUSD, running on {SymbolName}");
+
+            _atr = Indicators.AverageTrueRange(AtrPeriod, MovingAverageType.Exponential);
+
+            _htfBars = MarketData.GetSeries(HtfTrendTimeFrame);
+            _htfEma = Indicators.ExponentialMovingAverage(_htfBars.ClosePrices, HtfEmaPeriod);
+
+            _currentDay = Server.Time.Date;
+            _dayStartEquity = Account.Equity;
+            _accountHigh = Account.Equity;
+
+            Print($"[{_label}] STARTED | Symbol={SymbolName} | PipSize={Symbol.PipSize} | Equity={Account.Equity:F2} | TF={TimeFrame}");
+        }
+
+        // =========================================================
+        // ENTRY LOGIC
+        // =========================================================
+        protected override void OnBar()
+        {
+            UpdateGuards();
+
+            if (_dailyGuardTripped || _globalGuardTripped) return;
+            if (Positions.FindAll(_label, SymbolName).Any()) return;
+
+            double spreadPips = (Symbol.Ask - Symbol.Bid) / Symbol.PipSize;
+            if (spreadPips > MaxSpreadPips)
+            {
+                if (VerboseLogging) Print($"Spread too wide: {spreadPips:F2} pips");
+                return;
+            }
+
+            if (Bars.Count < ScanLookback + FractalBarsEachSide * 2 + 10) return;
+
+            UpdateLiquidityLevels();
+
+            if (double.IsNaN(_lastFractalHigh) || double.IsNaN(_lastFractalLow)) return;
+
+            int sweepIdx = Bars.Count - 2;
+            double sweepLow = Bars.LowPrices[sweepIdx];
+            double sweepHigh = Bars.HighPrices[sweepIdx];
+            double sweepClose = Bars.ClosePrices[sweepIdx];
+
+            double minWick = MinSweepWickPips * Symbol.PipSize;
+
+            bool bullishSweep = sweepLow < _lastFractalLow
+                             && sweepClose > _lastFractalLow
+                             && (_lastFractalLow - sweepLow) >= minWick;
+
+            bool bearishSweep = sweepHigh > _lastFractalHigh
+                             && sweepClose < _lastFractalHigh
+                             && (sweepHigh - _lastFractalHigh) >= minWick;
+
+            if (bullishSweep && IsHtfUptrend())
+            {
+                if (VerboseLogging) Print($"BULL sweep | Low={sweepLow:F2} < Lvl={_lastFractalLow:F2} | Close={sweepClose:F2}");
+                TryOpenTrade(TradeType.Buy, sweepLow);
+            }
+            else if (bearishSweep && IsHtfDowntrend())
+            {
+                if (VerboseLogging) Print($"BEAR sweep | High={sweepHigh:F2} > Lvl={_lastFractalHigh:F2} | Close={sweepClose:F2}");
+                TryOpenTrade(TradeType.Sell, sweepHigh);
+            }
+        }
+
+        // =========================================================
+        // FRACTAL / LIQUIDITY DETECTION
+        // =========================================================
+        private void UpdateLiquidityLevels()
+        {
+            _lastFractalHigh = double.NaN;
+            _lastFractalLow = double.NaN;
+
+            int last = Bars.Count - 1;
+            int maxIdx = last - 2 - FractalBarsEachSide - 1;
+            int minIdx = Math.Max(FractalBarsEachSide, last - ScanLookback);
+
+            if (maxIdx <= minIdx) return;
+
+            for (int i = maxIdx; i >= minIdx; i--)
+            {
+                if (double.IsNaN(_lastFractalHigh) && IsFractalHigh(i))
+                {
+                    if (!LevelInvalidatedHigh(i)) _lastFractalHigh = Bars.HighPrices[i];
+                }
+                if (double.IsNaN(_lastFractalLow) && IsFractalLow(i))
+                {
+                    if (!LevelInvalidatedLow(i)) _lastFractalLow = Bars.LowPrices[i];
+                }
+                if (!double.IsNaN(_lastFractalHigh) && !double.IsNaN(_lastFractalLow)) break;
+            }
+        }
+
+        private bool IsFractalHigh(int idx)
+        {
+            double center = Bars.HighPrices[idx];
+            for (int k = 1; k <= FractalBarsEachSide; k++)
+            {
+                if (Bars.HighPrices[idx - k] >= center) return false;
+                if (Bars.HighPrices[idx + k] >= center) return false;
+            }
+            return true;
+        }
+
+        private bool IsFractalLow(int idx)
+        {
+            double center = Bars.LowPrices[idx];
+            for (int k = 1; k <= FractalBarsEachSide; k++)
+            {
+                if (Bars.LowPrices[idx - k] <= center) return false;
+                if (Bars.LowPrices[idx + k] <= center) return false;
+            }
+            return true;
+        }
+
+        private bool LevelInvalidatedHigh(int fractalIdx)
+        {
+            int first = fractalIdx + FractalBarsEachSide + 1;
+            int last = Bars.Count - 1;
+            double level = Bars.HighPrices[fractalIdx];
+            for (int j = first; j <= last; j++)
+                if (Bars.ClosePrices[j] > level) return true;
+            return false;
+        }
+
+        private bool LevelInvalidatedLow(int fractalIdx)
+        {
+            int first = fractalIdx + FractalBarsEachSide + 1;
+            int last = Bars.Count - 1;
+            double level = Bars.LowPrices[fractalIdx];
+            for (int j = first; j <= last; j++)
+                if (Bars.ClosePrices[j] < level) return true;
+            return false;
+        }
+
+        // =========================================================
+        // HTF TREND FILTER
+        // =========================================================
+        private bool IsHtfUptrend()
+        {
+            int last = _htfBars.ClosePrices.Count - 1;
+            if (last < HtfEmaPeriod + 5) return false;
+            double ema = _htfEma.Result[last];
+            return !double.IsNaN(ema) && _htfBars.ClosePrices[last] > ema;
+        }
+
+        private bool IsHtfDowntrend()
+        {
+            int last = _htfBars.ClosePrices.Count - 1;
+            if (last < HtfEmaPeriod + 5) return false;
+            double ema = _htfEma.Result[last];
+            return !double.IsNaN(ema) && _htfBars.ClosePrices[last] < ema;
+        }
+
+        // =========================================================
+        // ENTRY EXECUTION
+        // =========================================================
+        private void TryOpenTrade(TradeType tradeType, double sweepExtreme)
+        {
+            double atr = _atr.Result.LastValue;
+            if (double.IsNaN(atr) || atr <= 0) return;
+
+            double entryPrice = tradeType == TradeType.Buy ? Symbol.Ask : Symbol.Bid;
+            double stopBuffer = StopBufferPips * Symbol.PipSize;
+            double minStop = atr * MinStopAtrMultiplier;
+
+            double slPrice = tradeType == TradeType.Buy
+                ? Math.Min(sweepExtreme - stopBuffer, entryPrice - minStop)
+                : Math.Max(sweepExtreme + stopBuffer, entryPrice + minStop);
+
+            double slPips = Math.Abs(entryPrice - slPrice) / Symbol.PipSize;
+            if (slPips <= 0) return;
+
+            double riskMoney = Account.Equity * (RiskPercent / 100.0);
+            double volumeUnits = riskMoney / (slPips * Symbol.PipValue);
+            volumeUnits = Symbol.NormalizeVolumeInUnits(volumeUnits, RoundingMode.Down);
+
+            if (volumeUnits < Symbol.VolumeInUnitsMin) volumeUnits = Symbol.VolumeInUnitsMin;
+            if (volumeUnits > Symbol.VolumeInUnitsMax) volumeUnits = Symbol.VolumeInUnitsMax;
+
+            double actualRisk = volumeUnits * slPips * Symbol.PipValue;
+            if (actualRisk > riskMoney * 2.0)
+            {
+                Print($"[{_label}] Skipping — min volume risk ${actualRisk:F2} > 2x intended ${riskMoney:F2}");
+                return;
+            }
+
+            var result = ExecuteMarketOrder(tradeType, SymbolName, volumeUnits, _label, slPips, null);
+
+            if (result.IsSuccessful)
+                Print($"[{_label}] ENTER {tradeType} | Vol={result.Position.VolumeInUnits} | Entry={result.Position.EntryPrice:F2} | SL={slPrice:F2} ({slPips:F1} pips) | ATR={atr:F4}");
+            else
+                Print($"[{_label}] ENTRY FAILED: {result.Error}");
+        }
+
+        // =========================================================
+        // EXIT — BREAKEVEN THEN DYNAMIC ATR TRAILING
+        // =========================================================
+        protected override void OnTick()
+        {
+            var positions = Positions.FindAll(_label, SymbolName);
+            if (positions.Length == 0) return;
+
+            double atr = _atr.Result.LastValue;
+            if (double.IsNaN(atr) || atr <= 0) return;
+
+            double beTrigger = atr * BreakevenTriggerAtrMultiplier;
+            double beBuffer = (BreakevenBufferPips + CommissionCoveragePips) * Symbol.PipSize;
+
+            foreach (var pos in positions)
+            {
+                if (pos.TradeType == TradeType.Buy) ManageLong(pos, atr, beTrigger, beBuffer);
+                else ManageShort(pos, atr, beTrigger, beBuffer);
+            }
+        }
+
+        private void ManageLong(Position pos, double atr, double beTrigger, double beBuffer)
+        {
+            double bid = Symbol.Bid;
+            if (bid < pos.EntryPrice + beTrigger) return;
+
+            double beStop = pos.EntryPrice + beBuffer;
+            double trailStop = bid - atr * TrailingAtrMultiplier;
+            double newStop = Math.Max(beStop, trailStop);
+
+            if (pos.StopLoss.HasValue && newStop <= pos.StopLoss.Value + Symbol.PipSize * 0.1) return;
+
+            var r = pos.ModifyStopLossPrice(newStop);
+            if (r.IsSuccessful && VerboseLogging)
+                Print($"BUY trail SL -> {newStop:F2} (BE={beStop:F2}, Trail={trailStop:F2})");
+            else if (!r.IsSuccessful && VerboseLogging)
+                Print($"BUY SL modify failed: {r.Error}");
+        }
+
+        private void ManageShort(Position pos, double atr, double beTrigger, double beBuffer)
+        {
+            double ask = Symbol.Ask;
+            if (ask > pos.EntryPrice - beTrigger) return;
+
+            double beStop = pos.EntryPrice - beBuffer;
+            double trailStop = ask + atr * TrailingAtrMultiplier;
+            double newStop = Math.Min(beStop, trailStop);
+
+            if (pos.StopLoss.HasValue && newStop >= pos.StopLoss.Value - Symbol.PipSize * 0.1) return;
+
+            var r = pos.ModifyStopLossPrice(newStop);
+            if (r.IsSuccessful && VerboseLogging)
+                Print($"SELL trail SL -> {newStop:F2} (BE={beStop:F2}, Trail={trailStop:F2})");
+            else if (!r.IsSuccessful && VerboseLogging)
+                Print($"SELL SL modify failed: {r.Error}");
+        }
+
+        // =========================================================
+        // GUARDS
+        // =========================================================
+        private void UpdateGuards()
+        {
+            DateTime today = Server.Time.Date;
+            if (today != _currentDay)
+            {
+                _currentDay = today;
+                _dayStartEquity = Account.Equity;
+                _dailyGuardTripped = false;
+            }
+
+            if (_dayStartEquity > 0)
+            {
+                double ddPct = (_dayStartEquity - Account.Equity) / _dayStartEquity * 100.0;
+                if (ddPct >= MaxDailyLossPercent && !_dailyGuardTripped)
+                {
+                    _dailyGuardTripped = true;
+                    Print($"[{_label}] DAILY GUARD TRIPPED — loss {ddPct:F2}%");
+                }
+            }
+
+            if (Account.Equity > _accountHigh) _accountHigh = Account.Equity;
+
+            if (_accountHigh > 0 && !_globalGuardTripped)
+            {
+                double eqDD = (_accountHigh - Account.Equity) / _accountHigh * 100.0;
+                if (eqDD >= MaxTotalEquityDrawdownPercent)
+                {
+                    _globalGuardTripped = true;
+                    Print($"[{_label}] GLOBAL DD GUARD TRIPPED — {eqDD:F2}% from high");
+                }
+            }
+        }
+    }
+}
