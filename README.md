@@ -26,6 +26,12 @@ tick data with commission before any live use. No news filter — pause around
 FOMC/NFP/CPI. Trading leveraged gold carries substantial risk; backtests are
 estimates, not guarantees.
 
+Time filters note: all cBots here declare `TimeZone = TimeZones.UTC`, so
+`Server.Time` is UTC on every broker — Pepperstone's GMT+2/+3 server clock
+does not shift the session or Friday close-out. Gold's Friday close on
+Pepperstone is 21:00 UTC (US DST) / 22:00 UTC (winter); the 20:30 UTC
+close-out always fires before the market shuts.
+
 ---
 
 # Gold Trend Pullback cBot — XAUUSD (cTrader / Pepperstone Razor)
