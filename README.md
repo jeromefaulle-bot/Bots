@@ -1,3 +1,39 @@
+# Gold Weekly Target cBot — XAUUSD (cTrader / Pepperstone Razor)
+
+The "2% per week" bot: `GoldWeeklyTargetBot.cs`. Donchian breakout engine
+selected by walk-forward backtest (`research/RESULTS.md` — PF 2.3
+out-of-sample, ~6% max drawdown, best of 4 tested engines), wrapped in a
+weekly governor that banks the gain once the week's target is reached.
+
+| Component | Rule |
+|---|---|
+| Engine | Close breaks the 40-bar high/low + EMA(200) M15 + H1 EMA(50) bias + expansion bar ≥ 80% ATR + max chase 1.0 ATR + ATR regime ≥ 25th percentile |
+| Exits | SL 4×ATR server-side, chandelier 3×ATR trail (never widened), fixed-gap tighten at +2R, no TP |
+| Risk | 1.5% of equity per trade (see sweep below), one position at a time |
+| Weekly governor | Stops new entries once week P/L ≥ **2%** of Monday's balance ("banked"); weekly loss limit 4% ends the week |
+| Daily guards | 2% daily loss limit, max 4 trades/day, halt after 3 consecutive losses, spread cap as % of ATR |
+| Session | Entries 07:00–19:00 UTC only, Friday close-out 20:30 UTC |
+
+Backtest evidence (research harness, 20 months out-of-sample ending 2026-08):
+mean **+1.9%/week**, median +2.1%, ~51% of weeks ≥ +2%, only ~7% of weeks
+worse than −2%, max drawdown 6.3%. Lower-risk profile at 0.7%/trade:
++0.9%/week, 3% drawdown. Chasing 2%+/week at 2.0% risk doubles the share of
+bad weeks — 1.5% is the recommended default.
+
+Install: cTrader Desktop → Automate → New cBot → paste `GoldWeeklyTargetBot.cs`
+→ Build → add to an **XAUUSD 15m** chart on **demo** → Play. Backtest on
+tick data with commission before any live use. No news filter — pause around
+FOMC/NFP/CPI. Trading leveraged gold carries substantial risk; backtests are
+estimates, not guarantees.
+
+Time filters note: all cBots here declare `TimeZone = TimeZones.UTC`, so
+`Server.Time` is UTC on every broker — Pepperstone's GMT+2/+3 server clock
+does not shift the session or Friday close-out. Gold's Friday close on
+Pepperstone is 21:00 UTC (US DST) / 22:00 UTC (winter); the 20:30 UTC
+close-out always fires before the market shuts.
+
+---
+
 # Gold Trend Pullback cBot — XAUUSD (cTrader / Pepperstone Razor)
 
 Complete cTrader Automate cBot in `GoldTrendPullbackBot.cs`. No external dependencies,
