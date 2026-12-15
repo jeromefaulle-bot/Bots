@@ -449,3 +449,59 @@ equity stop 5–6 %. Re-optimize per symbol on tick data before live use.
   partial may fire once more for positions opened before the restart (MT5
   persists partial-done in Global Variables; cTrader persists in LocalStorage).
 - No news filter — pause the bot around FOMC, NFP and CPI.
+
+---
+
+# Order Flow Suite — DOM + Footprint indicators (cTrader)
+
+Two overlay indicators, no dependencies, standard cAlgo API only,
+`AccessRights.None`:
+
+| File | What it shows |
+|---|---|
+| `ProfessionalDom.cs` | Live depth-of-market ladder drawn next to the current bar |
+| `OrderFlowFootprint.cs` | Bid x Ask footprint clusters inside each candle |
+
+## ProfessionalDom
+
+- Per-price aggregated depth for both sides; bars scaled to the largest level
+  and shaded by weight (brighter = heavier).
+- Cumulative depth per side (running totals from best price outward).
+- Header readout: total bid x ask, spread in pips, side-imbalance alert once
+  one side dominates by the configured ratio (default 2.0).
+- Volume in Units / Lots / Millions; refresh throttled to ~80 ms.
+- Depth is limited to what the broker streams (typically ~10 levels per side).
+
+## OrderFlowFootprint
+
+- Volume split into bid-side / ask-side counts per price bucket
+  (bucket size in ticks), with per-bar **delta** printed below each bar.
+- **Diagonal imbalance**: a cell flags when its ask volume >= ratio x the bid
+  volume one row lower (buy) or its bid volume >= ratio x the ask volume one
+  row higher (sell); default ratio 3.0.
+- **Stacked imbalance**: outlined boxes around runs of >= 3 consecutive
+  flagged rows.
+- **POC**: translucent band across the heaviest cluster of each bar.
+- Rows are trimmed around the POC when a bar has more clusters than
+  "Max Rows" (default 15).
+
+## Install
+
+cTrader Desktop → Automate → **New Indicator** (one per file) → paste the
+`.cs` contents → Build (Ctrl+B) → add from Indicators > Custom to any chart.
+
+## Data basis (footprint)
+
+cAlgo does not expose the trade tape, so the footprint classifies **quote
+ticks** with the tick rule (uptick = buy aggression, downtick = sell
+aggression, unchanged carries the previous side). Volumes are tick counts,
+not exchanged lots — a consistent proxy that leads price well, but it will
+not equal true traded volume.
+
+## Suggested settings
+
+| Use | DOM | Footprint |
+|---|---|---|
+| FX majors scalping | 10 levels, Lots | cluster 1 tick, ratio 3.0, stacked 3 |
+| Indices / wide-tick crypto | 10 levels, Millions | cluster 2–4 ticks, Max Rows 10–12 |
+| News / volatile sessions | imbalance alert 2.5 | ratio 3.5–4.0 to cut noise |
