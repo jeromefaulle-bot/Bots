@@ -104,7 +104,7 @@ namespace cAlgo.Robots
 
             _atr = Indicators.AverageTrueRange(AtrPeriod, MovingAverageType.Exponential);
 
-            _htfBars = MarketData.GetSeries(HtfTrendTimeFrame);
+            _htfBars = MarketData.GetBars(HtfTrendTimeFrame);
             _htfEma = Indicators.ExponentialMovingAverage(_htfBars.ClosePrices, HtfEmaPeriod);
 
             _currentDay = Server.Time.Date;
