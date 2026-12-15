@@ -44,7 +44,7 @@ namespace cAlgo
         [Parameter("Volume Format", DefaultValue = VolumeFormat.Auto, Group = "Display")]
         public VolumeFormat VolFormat { get; set; }
 
-        [Parameter("Font Size", DefaultValue = 8, MinValue = 5, MaxValue = 16, Group = "Display")]
+        [Parameter("Font Size", DefaultValue = 12, MinValue = 8, MaxValue = 22, Group = "Display")]
         public int FontSize { get; set; }
 
         [Parameter("Bid Color", DefaultValue = "Tomato", Group = "Colors")]
@@ -285,13 +285,13 @@ namespace cAlgo
                 var price = rows[i] * _step;
                 var c = fp.Cells[rows[i]];
 
-                var bidTxt = Chart.DrawText(Pfx + index + "_b" + i, FormatVolume(c.Bid), t0 + TimeSpan.FromTicks((long)(span.Ticks * 0.38)), price, sellImb[i] ? SellImbalanceColor : BidColor);
+                var bidTxt = Chart.DrawText(Pfx + index + "_b" + i, FormatVolume(c.Bid), t0 + TimeSpan.FromTicks((long)(span.Ticks * 0.28)), price, sellImb[i] ? SellImbalanceColor : BidColor);
                 bidTxt.FontSize = FontSize;
                 bidTxt.VerticalAlignment = VerticalAlignment.Center;
                 bidTxt.HorizontalAlignment = HorizontalAlignment.Right;
                 Track(index, bidTxt.Name);
 
-                var askTxt = Chart.DrawText(Pfx + index + "_a" + i, FormatVolume(c.Ask), t0 + TimeSpan.FromTicks((long)(span.Ticks * 0.62)), price, buyImb[i] ? BuyImbalanceColor : AskColor);
+                var askTxt = Chart.DrawText(Pfx + index + "_a" + i, FormatVolume(c.Ask), t0 + TimeSpan.FromTicks((long)(span.Ticks * 0.72)), price, buyImb[i] ? BuyImbalanceColor : AskColor);
                 askTxt.FontSize = FontSize;
                 askTxt.VerticalAlignment = VerticalAlignment.Center;
                 askTxt.HorizontalAlignment = HorizontalAlignment.Left;
