@@ -92,7 +92,7 @@ namespace cAlgo
         private bool _built;
         private const string Pfx = "OF_";
 
-        protected override void OnStart()
+        protected override void Initialize()
         {
             _step = Symbol.TickSize * ClusterTicks;
             _ticks = MarketData.GetTicks(SymbolName);
@@ -100,7 +100,7 @@ namespace cAlgo
 
         public override void Calculate(int index)
         {
-            if (_step <= 0)
+            if (_step <= 0 || _ticks == null)
                 return;
 
             if (!_built)
