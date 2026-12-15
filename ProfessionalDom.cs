@@ -66,19 +66,18 @@ namespace cAlgo
         private long _nextRenderTicks;
         private const string Pfx = "ProDom_";
 
-        protected override void OnStart()
+        private bool _started;
+
+        public override void Calculate(int index)
         {
+            if (_started)
+                return;
+            _started = true;
+
             _depth = MarketData.GetMarketDepth(SymbolName);
             _depth.Updated += OnDepthUpdated;
             RefreshSnapshot();
             Render();
-        }
-
-        protected override void OnDestroy()
-        {
-            if (_depth != null)
-                _depth.Updated -= OnDepthUpdated;
-            ClearAll();
         }
 
         private void OnDepthUpdated()
