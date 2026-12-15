@@ -66,18 +66,16 @@ namespace cAlgo
         private long _nextRenderTicks;
         private const string Pfx = "ProDom_";
 
-        private bool _started;
-
-        public override void Calculate(int index)
+        protected override void Initialize()
         {
-            if (_started)
-                return;
-            _started = true;
-
             _depth = MarketData.GetMarketDepth(SymbolName);
             _depth.Updated += OnDepthUpdated;
             RefreshSnapshot();
             Render();
+        }
+
+        public override void Calculate(int index)
+        {
         }
 
         private void OnDepthUpdated()
@@ -96,7 +94,7 @@ namespace cAlgo
             _asks = Aggregate(_depth.AskEntries, false);
         }
 
-        private static List<Level> Aggregate(IEnumerable<MarketDepthEntry> entries, bool descending)
+        private List<Level> Aggregate(IEnumerable<MarketDepthEntry> entries, bool descending)
         {
             var map = new Dictionary<long, double>();
             foreach (var e in entries)
