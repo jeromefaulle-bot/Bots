@@ -111,6 +111,10 @@ namespace cAlgo.Robots
         [Parameter("Minute fin session", Group = "09 - Filtres OB", DefaultValue = 0, MinValue = 0, MaxValue = 59)] public int SessionEndMinute { get; set; }
         [Parameter("Autoriser session chevauchant 00h", Group = "09 - Filtres OB", DefaultValue = false)] public bool AllowOvernightSession { get; set; }
 
+        [Parameter("Activer filtre limites de range", Group = "09 - Filtres OB", DefaultValue = true)] public bool EnableRangeEdgeFilter { get; set; }
+        [Parameter("Marge bord bas du range (%) - bloque les SHORTS", Group = "09 - Filtres OB", DefaultValue = 20.0, MinValue = 0.0, MaxValue = 45.0)] public double RangeEdgeLowPct { get; set; }
+        [Parameter("Marge bord haut du range (%) - bloque les LONGS", Group = "09 - Filtres OB", DefaultValue = 20.0, MinValue = 0.0, MaxValue = 45.0)] public double RangeEdgeHighPct { get; set; }
+
         [Parameter("Etoile : Imbalance", Group = "09 - Filtres OB", DefaultValue = true)] public bool StarImbalance { get; set; }
         [Parameter("Etoile : Fibonacci 0.5", Group = "09 - Filtres OB", DefaultValue = true)] public bool StarFibo { get; set; }
         [Parameter("Etoile : Source tendance", Group = "09 - Filtres OB", DefaultValue = TrendStarSource.Ema200M5)] public TrendStarSource StarTrendMode { get; set; }
@@ -219,7 +223,7 @@ namespace cAlgo.Robots
             public double Realized;
             public string Symbol, AccountId, Label;
             public DateTime Anchor, NextFibo, LastFibo, Start, Last1, Last5, Last15;
-            public double Fibo = double.NaN, Ema = double.NaN, EmaSum;
+            public double Fibo = double.NaN, FiboHigh = double.NaN, FiboLow = double.NaN, Ema = double.NaN, EmaSum;
             public int EmaCount, Sequence1, Motifs, Refused, Signals, Retests, Rejections, Expired, Broken, SuspendedCross, NoStructure;
             public Structure M1 = new Structure(), M5 = new Structure();
             public List<Sweep> Sweeps = new List<Sweep>();
@@ -232,7 +236,7 @@ namespace cAlgo.Robots
         public class FiboSegment
         {
             public DateTime From, To;
-            public double Value;
+            public double Value, High, Low;
         }
 
         public class EmaSegment
@@ -556,10 +560,12 @@ namespace cAlgo.Robots
                     hi = Math.Max(hi, m5.HighPrices[j]); lo = Math.Min(lo, m5.LowPrices[j]);
                 }
                 s.Fibo = double.IsInfinity(hi) || double.IsInfinity(lo) ? double.NaN : (hi + lo) / 2;
+                s.FiboHigh = double.IsInfinity(hi) ? double.NaN : hi;
+                s.FiboLow = double.IsInfinity(lo) ? double.NaN : lo;
                 s.LastFibo = t; s.NextFibo = t.AddMinutes(FiboIntervalMinutes);
                 if (!double.IsNaN(s.Fibo))
                 {
-                    var f = new FiboSegment { From = t, To = s.NextFibo, Value = s.Fibo };
+                    var f = new FiboSegment { From = t, To = s.NextFibo, Value = s.Fibo, High = s.FiboHigh, Low = s.FiboLow };
                     s.FiboHistory.Add(f);
                     if (ShowFibo) DrawFibo(f);
                 }
@@ -660,6 +666,34 @@ namespace cAlgo.Robots
                 SessionStartHour, SessionStartMinute, SessionEndHour, SessionEndMinute);
         }
 
+        private string RangeFilterText()
+        {
+            if (!EnableRangeEdgeFilter)
+                return "Limites range OFF";
+            return string.Format("Limites range {0:F0}%/{1:F0}%", RangeEdgeLowPct, RangeEdgeHighPct);
+        }
+
+        // Position du prix de declenchement dans la fenetre Fibo (0 = bord bas, 100 = bord haut).
+        // Bloque les SHORTS pris dans le bas du range (marge basse) et les LONGS dans le haut (marge haute).
+        private bool RangeEdgePass(bool isBuy, double price, out string reason)
+        {
+            reason = null;
+            if (!EnableRangeEdgeFilter) return true;
+            if (double.IsNaN(s.FiboHigh) || double.IsNaN(s.FiboLow) || s.FiboHigh <= s.FiboLow) return true;
+            double posPct = (price - s.FiboLow) / (s.FiboHigh - s.FiboLow) * 100.0;
+            if (!isBuy && posPct < RangeEdgeLowPct)
+            {
+                reason = string.Format("SHORT dans le bas du range ({0:F0}% du range, marge {1:F0}%)", posPct, RangeEdgeLowPct);
+                return false;
+            }
+            if (isBuy && posPct > 100.0 - RangeEdgeHighPct)
+            {
+                reason = string.Format("LONG dans le haut du range ({0:F0}% du range, marge haute {1:F0}%)", posPct, RangeEdgeHighPct);
+                return false;
+            }
+            return true;
+        }
+
         private string RefusalReason(Zone z)
         {
             bool f = RequireFibo && !z.InitialFiboOK, e = RequireEma && !z.Trend;
@@ -669,7 +703,7 @@ namespace cAlgo.Robots
         private string FilterText()
         {
             return "Filtres : Fibo " + (RequireFibo ? "ON" : "OFF") + " | EMA200 " + (RequireEma ? "ON" : "OFF") +
-                " | " + SessionFilterText() + " | EtoileTendance " + StarTrendMode;
+                " | " + SessionFilterText() + " | " + RangeFilterText() + " | EtoileTendance " + StarTrendMode;
         }
 
         private void StepM1(int i)
@@ -1288,6 +1322,9 @@ namespace cAlgo.Robots
             { Status("Volume / reserve frais incompatible : aucun ordre"); return; }
 
             double entryQuote = sig.Buy ? Symbol.Ask : Symbol.Bid;
+            string rangeReason;
+            if (!RangeEdgePass(sig.Buy, entryQuote, out rangeReason))
+            { Status("Signal refuse : limite de range - " + rangeReason); return; }
             double perPip = units * Symbol.PipValue;
             double structuralStop, initialRisk, obBudget, slPips;
             if (!PlanStructuralStop(sig, z, cap, units, entryQuote, reserve, out structuralStop, out initialRisk, out obBudget, out slPips)) return;
@@ -1331,11 +1368,12 @@ namespace cAlgo.Robots
             if (!Save()) { s.Trades.Remove(tr); LockTrading("Intention non sauvegardee"); return; }
 
             double finalQuote = sig.Buy ? Symbol.Ask : Symbol.Bid;
-            if (!FiboPass(z) || !IsWithinTradingSession(Server.Time, out sessionInfo))
+            string finalRangeReason;
+            if (!FiboPass(z) || !IsWithinTradingSession(Server.Time, out sessionInfo) || !RangeEdgePass(sig.Buy, finalQuote, out finalRangeReason))
             {
                 s.Trades.Remove(tr);
                 if (!Save()) LockTrading("Annulation intention non sauvegardee");
-                Status("Signal consomme : filtre modifie juste avant ordre"); return;
+                Status("Signal consomme : filtre modifie juste avant ordre" + (finalRangeReason != null ? " (" + finalRangeReason + ")" : "")); return;
             }
             if (SpreadExceeded(out spreadReason) || !PlanStructuralStop(sig, z, cap, units, finalQuote, reserve,
                 out structuralStop, out initialRisk, out obBudget, out slPips))
