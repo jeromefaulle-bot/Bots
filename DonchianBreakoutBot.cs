@@ -31,6 +31,11 @@ using cAlgo.API.Internals;
 
 namespace cAlgo.Robots
 {
+    public enum RangeReferenceMode
+    {
+        PrevDay,
+        Rolling
+    }
     [Robot(TimeZone = TimeZones.UTC, AccessRights = AccessRights.None)]
     public class DonchianBreakoutBot : Robot
     {
@@ -114,13 +119,19 @@ namespace cAlgo.Robots
         [Parameter("Session End Hour (UTC)", DefaultValue = 24, MinValue = 1, MaxValue = 24, Group = "Session")]
         public int SessionEndHour { get; set; }
 
-        [Parameter("Activer filtre range veille", DefaultValue = true, Group = "Session")]
-        public bool EnablePrevDayRangeFilter { get; set; }
+        [Parameter("Activer filtre limites de range", DefaultValue = true, Group = "Session")]
+        public bool EnableRangeEdgeFilter { get; set; }
 
-        [Parameter("Marge bord bas range veille (%) - bloque les SHORTS", DefaultValue = 15.0, MinValue = 0.0, MaxValue = 45.0, Group = "Session")]
+        [Parameter("Mode range de reference", DefaultValue = RangeReferenceMode.PrevDay, Group = "Session")]
+        public RangeReferenceMode RangeMode { get; set; }
+
+        [Parameter("Fenetre range glissant (bougies)", DefaultValue = 96, MinValue = 20, Group = "Session")]
+        public int RollingRangeBars { get; set; }
+
+        [Parameter("Marge bord bas du range (%) - bloque les SHORTS", DefaultValue = 15.0, MinValue = 0.0, MaxValue = 45.0, Group = "Session")]
         public double RangeEdgeLowPct { get; set; }
 
-        [Parameter("Marge bord haut range veille (%) - bloque les LONGS", DefaultValue = 15.0, MinValue = 0.0, MaxValue = 45.0, Group = "Session")]
+        [Parameter("Marge bord haut du range (%) - bloque les LONGS", DefaultValue = 15.0, MinValue = 0.0, MaxValue = 45.0, Group = "Session")]
         public double RangeEdgeHighPct { get; set; }
 
         [Parameter("Gerer les positions OrderBlockMax", DefaultValue = true, Group = "OrderBlockMax")]
@@ -322,9 +333,8 @@ namespace cAlgo.Robots
 
             if (signal == 0) return;
 
-            UpdatePrevDayRange();
             string rangeReason;
-            if (!PrevDayRangePass(signal, close, out rangeReason))
+            if (!RangeEdgePass(signal, close, out rangeReason))
             {
                 SkipLog("breakout ignored: " + rangeReason);
                 return;
@@ -640,7 +650,7 @@ namespace cAlgo.Robots
         // le dernier jour calendrier avant aujourd'hui qui contient des bougies.
         private void UpdatePrevDayRange()
         {
-            if (!EnablePrevDayRangeFilter) return;
+            if (RangeMode != RangeReferenceMode.PrevDay) return;
             DateTime today = Server.Time.Date;
             if (_prevDayCached == today) return;
 
@@ -664,27 +674,58 @@ namespace cAlgo.Robots
             _prevDayLow = lo;
         }
 
-        // Position du prix de declenchement dans le range de la veille
-        // (0 = plus bas de la veille, 100 = plus haut de la veille).
+        // Bornes 0/100 du range de reference selon le mode :
+        //  - PrevDay : range du dernier jour UTC complet (cache quotidien)
+        //  - Rolling : plus haut/bas des RollingRangeBars dernieres bougies fermees,
+        //    recalcule a chaque signal - suit le marche en continu, sans artefact
+        //    de minuit ni week-end
+        private bool GetRangeBounds(out double hi, out double lo, out string label)
+        {
+            hi = 0; lo = 0; label = null;
+            if (RangeMode == RangeReferenceMode.PrevDay)
+            {
+                UpdatePrevDayRange();
+                if (_prevDayHigh <= _prevDayLow) return false;
+                hi = _prevDayHigh; lo = _prevDayLow;
+                label = "veille";
+                return true;
+            }
+
+            int start = Bars.Count - 1 - RollingRangeBars;
+            if (start < 0) return false;
+            hi = double.MinValue; lo = double.MaxValue;
+            for (int i = start; i <= Bars.Count - 2; i++)
+            {
+                hi = Math.Max(hi, Bars.HighPrices[i]);
+                lo = Math.Min(lo, Bars.LowPrices[i]);
+            }
+            label = RollingRangeBars + " dernieres bougies";
+            return hi > lo;
+        }
+
+        // Position du prix de declenchement dans le range de reference
+        // (0 = bord bas, 100 = bord haut).
         // Bloque les SHORTS pris dans le bas du range et les LONGS dans le haut
         // (fade des extremes interieurs). Une cassure qui SORT franchement du
-        // range de la veille (posPct < 0 ou > 100) reste autorisee : c'est une
-        // vraie expansion, pas un trigger au bord du range.
-        private bool PrevDayRangePass(int signal, double price, out string reason)
+        // range (posPct < 0 ou > 100) reste autorisee : c'est une vraie
+        // expansion, pas un trigger au bord du range.
+        private bool RangeEdgePass(int signal, double price, out string reason)
         {
             reason = null;
-            if (!EnablePrevDayRangeFilter || _prevDayHigh <= _prevDayLow) return true;
-            double posPct = 100.0 * (price - _prevDayLow) / (_prevDayHigh - _prevDayLow);
+            if (!EnableRangeEdgeFilter) return true;
+            double hi, lo; string label;
+            if (!GetRangeBounds(out hi, out lo, out label)) return true;
+            double posPct = 100.0 * (price - lo) / (hi - lo);
             if (signal < 0 && posPct >= 0 && posPct < RangeEdgeLowPct)
             {
-                reason = string.Format("SHORT au bord bas du range veille [{0} - {1}] ({2:F0}% du range < marge {3:F0}%)",
-                    _prevDayLow, _prevDayHigh, posPct, RangeEdgeLowPct);
+                reason = string.Format("SHORT au bord bas du range {0} [{1} - {2}] ({3:F0}% du range < marge {4:F0}%)",
+                    label, lo, hi, posPct, RangeEdgeLowPct);
                 return false;
             }
             if (signal > 0 && posPct <= 100 && posPct > 100.0 - RangeEdgeHighPct)
             {
-                reason = string.Format("LONG au bord haut du range veille [{0} - {1}] ({2:F0}% du range > {3:F0}%)",
-                    _prevDayLow, _prevDayHigh, posPct, 100.0 - RangeEdgeHighPct);
+                reason = string.Format("LONG au bord haut du range {0} [{1} - {2}] ({3:F0}% du range > {4:F0}%)",
+                    label, lo, hi, posPct, 100.0 - RangeEdgeHighPct);
                 return false;
             }
             return true;
