@@ -114,6 +114,15 @@ namespace cAlgo.Robots
         [Parameter("Session End Hour (UTC)", DefaultValue = 24, MinValue = 1, MaxValue = 24, Group = "Session")]
         public int SessionEndHour { get; set; }
 
+        [Parameter("Activer filtre range veille", DefaultValue = true, Group = "Session")]
+        public bool EnablePrevDayRangeFilter { get; set; }
+
+        [Parameter("Marge bord bas range veille (%) - bloque les SHORTS", DefaultValue = 15.0, MinValue = 0.0, MaxValue = 45.0, Group = "Session")]
+        public double RangeEdgeLowPct { get; set; }
+
+        [Parameter("Marge bord haut range veille (%) - bloque les LONGS", DefaultValue = 15.0, MinValue = 0.0, MaxValue = 45.0, Group = "Session")]
+        public double RangeEdgeHighPct { get; set; }
+
         [Parameter("Gerer les positions OrderBlockMax", DefaultValue = true, Group = "OrderBlockMax")]
         public bool EnableObMaxManagement { get; set; }
 
@@ -155,6 +164,8 @@ namespace cAlgo.Robots
         private DateTime _currentDate = DateTime.MinValue;
         private double _dayStartBalance;
         private DateTime _lastSkipLog = DateTime.MinValue;
+        private DateTime _prevDayCached = DateTime.MinValue;
+        private double _prevDayHigh, _prevDayLow;
 
         private string StorageKey
         {
@@ -310,6 +321,14 @@ namespace cAlgo.Robots
             }
 
             if (signal == 0) return;
+
+            UpdatePrevDayRange();
+            string rangeReason;
+            if (!PrevDayRangePass(signal, close, out rangeReason))
+            {
+                SkipLog("breakout ignored: " + rangeReason);
+                return;
+            }
 
             if (AtrRegimePercentile > 0)
             {
@@ -616,6 +635,60 @@ namespace cAlgo.Robots
         }
 
         // ------------------------- Risk guards -------------------------
+
+        // Recalcule (une fois par jour UTC, en cache) le range de la veille :
+        // le dernier jour calendrier avant aujourd'hui qui contient des bougies.
+        private void UpdatePrevDayRange()
+        {
+            if (!EnablePrevDayRangeFilter) return;
+            DateTime today = Server.Time.Date;
+            if (_prevDayCached == today) return;
+
+            double hi = double.MinValue, lo = double.MaxValue;
+            DateTime day = DateTime.MinValue;
+            bool found = false;
+            for (int i = Bars.Count - 2; i >= 0; i--)
+            {
+                DateTime d = Bars.OpenTimes[i].Date;
+                if (d >= today) continue;
+                if (day != DateTime.MinValue && d != day) break;
+                day = d;
+                hi = Math.Max(hi, Bars.HighPrices[i]);
+                lo = Math.Min(lo, Bars.LowPrices[i]);
+                found = true;
+            }
+            if (!found) return;
+
+            _prevDayCached = today;
+            _prevDayHigh = hi;
+            _prevDayLow = lo;
+        }
+
+        // Position du prix de declenchement dans le range de la veille
+        // (0 = plus bas de la veille, 100 = plus haut de la veille).
+        // Bloque les SHORTS pris dans le bas du range et les LONGS dans le haut
+        // (fade des extremes interieurs). Une cassure qui SORT franchement du
+        // range de la veille (posPct < 0 ou > 100) reste autorisee : c'est une
+        // vraie expansion, pas un trigger au bord du range.
+        private bool PrevDayRangePass(int signal, double price, out string reason)
+        {
+            reason = null;
+            if (!EnablePrevDayRangeFilter || _prevDayHigh <= _prevDayLow) return true;
+            double posPct = 100.0 * (price - _prevDayLow) / (_prevDayHigh - _prevDayLow);
+            if (signal < 0 && posPct >= 0 && posPct < RangeEdgeLowPct)
+            {
+                reason = string.Format("SHORT au bord bas du range veille [{0} - {1}] ({2:F0}% du range < marge {3:F0}%)",
+                    _prevDayLow, _prevDayHigh, posPct, RangeEdgeLowPct);
+                return false;
+            }
+            if (signal > 0 && posPct <= 100 && posPct > 100.0 - RangeEdgeHighPct)
+            {
+                reason = string.Format("LONG au bord haut du range veille [{0} - {1}] ({2:F0}% du range > {3:F0}%)",
+                    _prevDayLow, _prevDayHigh, posPct, 100.0 - RangeEdgeHighPct);
+                return false;
+            }
+            return true;
+        }
 
         private bool InSession(DateTime timeUtc)
         {
