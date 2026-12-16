@@ -688,8 +688,8 @@ namespace cAlgo.Robots
             bool macdDown = ctx.Macd.MACD[closed] < ctx.Macd.Signal[closed]
                 && ctx.Macd.MACD[closed - 1] >= ctx.Macd.Signal[closed - 1];
 
-            bool trendUp = ctx.EmaFast[closed] > ctx.EmaSlow[closed];
-            bool trendDown = ctx.EmaFast[closed] < ctx.EmaSlow[closed];
+            bool trendUp = ctx.EmaFast.Result[closed] > ctx.EmaSlow.Result[closed];
+            bool trendDown = ctx.EmaFast.Result[closed] < ctx.EmaSlow.Result[closed];
 
             if (UseHtfBias && ctx.HtfEma != null)
             {
