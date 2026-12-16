@@ -134,6 +134,15 @@ namespace cAlgo.Robots
         [Parameter("Marge bord haut du range (%) - bloque les LONGS", DefaultValue = 15.0, MinValue = 0.0, MaxValue = 45.0, Group = "Session")]
         public double RangeEdgeHighPct { get; set; }
 
+        [Parameter("Contre-sens aux extremes (fade)", DefaultValue = false, Group = "Session")]
+        public bool EnableRangeFade { get; set; }
+
+        [Parameter("Fade : marge SL sous l'extreme (x ATR)", DefaultValue = 0.5, MinValue = 0.1, Group = "Session")]
+        public double FadeSlBufferAtr { get; set; }
+
+        [Parameter("Fade : SL max (x ATR)", DefaultValue = 2.0, MinValue = 0.5, Group = "Session")]
+        public double FadeMaxSlAtr { get; set; }
+
         [Parameter("Gerer les positions OrderBlockMax", DefaultValue = true, Group = "OrderBlockMax")]
         public bool EnableObMaxManagement { get; set; }
 
@@ -334,9 +343,12 @@ namespace cAlgo.Robots
             if (signal == 0) return;
 
             string rangeReason;
-            if (!RangeEdgePass(signal, close, out rangeReason))
+            double refHi, refLo; string refLabel;
+            bool hasRange = EnableRangeEdgeFilter && GetRangeBounds(out refHi, out refLo, out refLabel);
+            if (hasRange && !RangeEdgePass(signal, close, refHi, refLo, refLabel, out rangeReason))
             {
                 SkipLog("breakout ignored: " + rangeReason);
+                if (EnableRangeFade) TryRangeFade(-signal, close, atrVal, refHi, refLo);
                 return;
             }
 
@@ -709,12 +721,10 @@ namespace cAlgo.Robots
         // (fade des extremes interieurs). Une cassure qui SORT franchement du
         // range (posPct < 0 ou > 100) reste autorisee : c'est une vraie
         // expansion, pas un trigger au bord du range.
-        private bool RangeEdgePass(int signal, double price, out string reason)
+        private bool RangeEdgePass(int signal, double price, double hi, double lo, string label, out string reason)
         {
             reason = null;
-            if (!EnableRangeEdgeFilter) return true;
-            double hi, lo; string label;
-            if (!GetRangeBounds(out hi, out lo, out label)) return true;
+            if (!EnableRangeEdgeFilter || hi <= lo) return true;
             double posPct = 100.0 * (price - lo) / (hi - lo);
             if (signal < 0 && posPct >= 0 && posPct < RangeEdgeLowPct)
             {
@@ -729,6 +739,77 @@ namespace cAlgo.Robots
                 return false;
             }
             return true;
+        }
+
+        // ------------------------- Fade aux extremes -------------------------
+
+        // Un signal de tendance bloque au bord du range (short au plancher /
+        // long au plafond) devient un trade CONTRE-SENS vers le milieu du range :
+        //  - SL de l'autre cote de l'extreme (plus bas/plus haut de la bougie
+        //    signal et du range, marge ATR, plafonne a FadeMaxSlAtr)
+        //  - TP a la ligne mediane du range (le "fibo 0.5")
+        // La position porte le meme label : chandelier, sortie canal M, partial
+        // 1R et logging PnL s'appliquent identiquement. A activer apres
+        // validation en backtest : profil risque oppose au suivi de tendance.
+        private void TryRangeFade(int fadeSignal, double close, double atrVal, double rangeHigh, double rangeLow)
+        {
+            bool isBuy = fadeSignal > 0;
+            double entry = isBuy ? Symbol.Ask : Symbol.Bid;
+
+            double signalBarLow = Bars.LowPrices[Bars.Count - 2];
+            double signalBarHigh = Bars.HighPrices[Bars.Count - 2];
+            double sl = isBuy
+                ? Math.Min(signalBarLow, rangeLow) - FadeSlBufferAtr * atrVal
+                : Math.Max(signalBarHigh, rangeHigh) + FadeSlBufferAtr * atrVal;
+
+            double riskPerUnit = Math.Abs(entry - sl);
+            if (riskPerUnit <= 0 || riskPerUnit > FadeMaxSlAtr * atrVal)
+            {
+                Print("[FADE] skip: SL {0:F1} pips hors plafond {1:F1}",
+                    riskPerUnit / Symbol.PipSize, FadeMaxSlAtr * atrVal / Symbol.PipSize);
+                return;
+            }
+
+            double tp = (rangeHigh + rangeLow) / 2.0;
+            double tpDist = isBuy ? tp - entry : entry - tp;
+            if (tpDist <= Math.Max(3 * Symbol.PipSize, Symbol.Ask - Symbol.Bid))
+            {
+                Print("[FADE] skip: TP milieu range a {0:F1} pips, trop proche", tpDist / Symbol.PipSize);
+                return;
+            }
+
+            double slPips = riskPerUnit / Symbol.PipSize;
+            double tpPips = tpDist / Symbol.PipSize;
+
+            double riskAmount = Account.Equity * RiskPercent / 100.0;
+            double pipValuePerUnit = Symbol.PipValue;
+            if (pipValuePerUnit <= 0 || slPips <= 0) return;
+            double rawVolume = riskAmount / (slPips * pipValuePerUnit);
+            double volume = Symbol.NormalizeVolumeInUnits(rawVolume, RoundingMode.Down);
+            volume = Math.Max(Symbol.VolumeInUnitsMin, Math.Min(Symbol.VolumeInUnitsMax, volume));
+            double actualRisk = volume * slPips * pipValuePerUnit;
+            if (actualRisk > riskAmount * 1.5)
+            {
+                Print("[FADE] skip: risque volume min {0:F2} > cible {1:F2}", actualRisk, riskAmount);
+                return;
+            }
+
+            var tradeType = isBuy ? TradeType.Buy : TradeType.Sell;
+            var result = ExecuteMarketOrder(tradeType, SymbolName, volume, TradeLabel, slPips, tpPips);
+            if (result.IsSuccessful && result.Position != null)
+            {
+                var row = Row(result.Position.Id);
+                row.RiskPerUnit = riskPerUnit;
+                row.PartialDone = false;
+                row.BestMove = result.Position.EntryPrice;
+                SaveState();
+                Print("[FADE] {0} {1} unites @ {2} | SL {3:F1}p / TP milieu range {4:F1}p | range [{5} - {6}] | risque {7:F2}",
+                    tradeType, volume, entry, slPips, tpPips, rangeLow, rangeHigh, actualRisk);
+            }
+            else
+            {
+                Print("[FADE] ordre echoue: {0}", result.Error);
+            }
         }
 
         private bool InSession(DateTime timeUtc)
