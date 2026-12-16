@@ -143,6 +143,9 @@ namespace cAlgo.Robots
         [Parameter("Fade : SL max (x ATR)", DefaultValue = 2.0, MinValue = 0.5, Group = "Session")]
         public double FadeMaxSlAtr { get; set; }
 
+        [Parameter("Fade : TP fixe milieu range (sinon sortie suiveur)", DefaultValue = true, Group = "Session")]
+        public bool FadeTpMidline { get; set; }
+
         [Parameter("Gerer les positions OrderBlockMax", DefaultValue = true, Group = "OrderBlockMax")]
         public bool EnableObMaxManagement { get; set; }
 
@@ -772,14 +775,14 @@ namespace cAlgo.Robots
 
             double tp = (rangeHigh + rangeLow) / 2.0;
             double tpDist = isBuy ? tp - entry : entry - tp;
-            if (tpDist <= Math.Max(3 * Symbol.PipSize, Symbol.Ask - Symbol.Bid))
+            if (FadeTpMidline && tpDist <= Math.Max(3 * Symbol.PipSize, Symbol.Ask - Symbol.Bid))
             {
                 Print("[FADE] skip: TP milieu range a {0:F1} pips, trop proche", tpDist / Symbol.PipSize);
                 return;
             }
 
             double slPips = riskPerUnit / Symbol.PipSize;
-            double tpPips = tpDist / Symbol.PipSize;
+            double? tpPips = FadeTpMidline ? (double?)(tpDist / Symbol.PipSize) : null;
 
             double riskAmount = Account.Equity * RiskPercent / 100.0;
             double pipValuePerUnit = Symbol.PipValue;
@@ -803,8 +806,10 @@ namespace cAlgo.Robots
                 row.PartialDone = false;
                 row.BestMove = result.Position.EntryPrice;
                 SaveState();
-                Print("[FADE] {0} {1} unites @ {2} | SL {3:F1}p / TP milieu range {4:F1}p | range [{5} - {6}] | risque {7:F2}",
-                    tradeType, volume, entry, slPips, tpPips, rangeLow, rangeHigh, actualRisk);
+                Print("[FADE] {0} {1} unites @ {2} | SL {3:F1}p / TP {4} | range [{5} - {6}] | risque {7:F2}",
+                    tradeType, volume, entry, slPips,
+                    tpPips.HasValue ? string.Format("milieu range {0:F1}p", tpPips.Value) : "suiveur (aucun)",
+                    rangeLow, rangeHigh, actualRisk);
             }
             else
             {
