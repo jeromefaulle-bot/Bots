@@ -17,14 +17,23 @@ namespace cAlgo
             Auto
         }
 
+        public enum CellLayout
+        {
+            Compact,
+            TwoColumns
+        }
+
         [Parameter("Lookback Bars", DefaultValue = 60, MinValue = 5, MaxValue = 300, Group = "Data")]
         public int Lookback { get; set; }
 
         [Parameter("Cluster Size (ticks)", DefaultValue = 1, MinValue = 1, MaxValue = 100, Group = "Data")]
         public int ClusterTicks { get; set; }
 
-        [Parameter("Max Rows Per Bar", DefaultValue = 15, MinValue = 3, MaxValue = 60, Group = "Data")]
+        [Parameter("Max Rows Per Bar", DefaultValue = 10, MinValue = 3, MaxValue = 60, Group = "Data")]
         public int MaxRows { get; set; }
+
+        [Parameter("Min Row Volume %, 0 = off", DefaultValue = 4.0, MinValue = 0.0, MaxValue = 50.0, Group = "Data")]
+        public double MinRowVolumePercent { get; set; }
 
         [Parameter("Imbalance Ratio", DefaultValue = 3.0, MinValue = 1.5, Group = "Imbalance")]
         public double ImbalanceRatio { get; set; }
@@ -44,7 +53,10 @@ namespace cAlgo
         [Parameter("Volume Format", DefaultValue = VolumeFormat.Auto, Group = "Display")]
         public VolumeFormat VolFormat { get; set; }
 
-        [Parameter("Font Size", DefaultValue = 8, MinValue = 5, MaxValue = 16, Group = "Display")]
+        [Parameter("Cell Layout", DefaultValue = CellLayout.Compact, Group = "Display")]
+        public CellLayout Layout { get; set; }
+
+        [Parameter("Font Size", DefaultValue = 12, MinValue = 8, MaxValue = 22, Group = "Display")]
         public int FontSize { get; set; }
 
         [Parameter("Bid Color", DefaultValue = "Tomato", Group = "Colors")]
@@ -58,6 +70,9 @@ namespace cAlgo
 
         [Parameter("Sell Imbalance Color", DefaultValue = "Magenta", Group = "Colors")]
         public Color SellImbalanceColor { get; set; }
+
+        [Parameter("Neutral Color", DefaultValue = "Silver", Group = "Colors")]
+        public Color NeutralColor { get; set; }
 
         [Parameter("POC Color", DefaultValue = "Gold", Group = "Colors")]
         public Color PocColor { get; set; }
@@ -92,7 +107,7 @@ namespace cAlgo
         private bool _built;
         private const string Pfx = "OF_";
 
-        protected override void OnStart()
+        protected override void Initialize()
         {
             _step = Symbol.TickSize * ClusterTicks;
             _ticks = MarketData.GetTicks(SymbolName);
@@ -100,7 +115,7 @@ namespace cAlgo
 
         public override void Calculate(int index)
         {
-            if (_step <= 0)
+            if (_step <= 0 || _ticks == null)
                 return;
 
             if (!_built)
@@ -252,6 +267,15 @@ namespace cAlgo
             var span = BarSpan(index);
             var rows = fp.Cells.Keys.OrderBy(k => k).ToList();
 
+            if (MinRowVolumePercent > 0)
+            {
+                var barTotal = fp.TotalBuy + fp.TotalSell;
+                var threshold = barTotal * MinRowVolumePercent / 100.0;
+                var significant = rows.Where(r => fp.Cells[r].Bid + fp.Cells[r].Ask >= threshold).ToList();
+                if (significant.Count > 0)
+                    rows = significant;
+            }
+
             if (rows.Count > MaxRows)
             {
                 var poc = PocCell(fp);
@@ -285,13 +309,24 @@ namespace cAlgo
                 var price = rows[i] * _step;
                 var c = fp.Cells[rows[i]];
 
-                var bidTxt = Chart.DrawText(Pfx + index + "_b" + i, FormatVolume(c.Bid), t0 + TimeSpan.FromTicks((long)(span.Ticks * 0.38)), price, sellImb[i] ? SellImbalanceColor : BidColor);
+                if (Layout == CellLayout.Compact)
+                {
+                    var color = buyImb[i] ? BuyImbalanceColor : sellImb[i] ? SellImbalanceColor : NeutralColor;
+                    var txt = Chart.DrawText(Pfx + index + "_c" + i, FormatVolume(c.Bid) + "x" + FormatVolume(c.Ask), t0 + TimeSpan.FromTicks(span.Ticks / 2), price, color);
+                    txt.FontSize = FontSize;
+                    txt.VerticalAlignment = VerticalAlignment.Center;
+                    txt.HorizontalAlignment = HorizontalAlignment.Center;
+                    Track(index, txt.Name);
+                    continue;
+                }
+
+                var bidTxt = Chart.DrawText(Pfx + index + "_b" + i, FormatVolume(c.Bid), t0 + TimeSpan.FromTicks((long)(span.Ticks * 0.28)), price, sellImb[i] ? SellImbalanceColor : BidColor);
                 bidTxt.FontSize = FontSize;
                 bidTxt.VerticalAlignment = VerticalAlignment.Center;
                 bidTxt.HorizontalAlignment = HorizontalAlignment.Right;
                 Track(index, bidTxt.Name);
 
-                var askTxt = Chart.DrawText(Pfx + index + "_a" + i, FormatVolume(c.Ask), t0 + TimeSpan.FromTicks((long)(span.Ticks * 0.62)), price, buyImb[i] ? BuyImbalanceColor : AskColor);
+                var askTxt = Chart.DrawText(Pfx + index + "_a" + i, FormatVolume(c.Ask), t0 + TimeSpan.FromTicks((long)(span.Ticks * 0.72)), price, buyImb[i] ? BuyImbalanceColor : AskColor);
                 askTxt.FontSize = FontSize;
                 askTxt.VerticalAlignment = VerticalAlignment.Center;
                 askTxt.HorizontalAlignment = HorizontalAlignment.Left;
